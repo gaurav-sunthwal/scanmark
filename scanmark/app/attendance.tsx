@@ -1,440 +1,219 @@
-import DateSelector from '@/components/date-selector';
-import { attendanceApi, studentsApi } from '@/utils/api';
-import { clearAttendance, clearAttendanceForDate } from '@/utils/storage';
-import { AttendanceRecord, Student } from '@/utils/types';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter, useLocalSearchParams } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useState } from 'react';
-import { Alert, FlatList, Modal, RefreshControl, StyleSheet, Text, TouchableOpacity, View, ActivityIndicator } from 'react-native';
-import Animated, { FadeInUp } from 'react-native-reanimated';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect } from 'expo-router';
+import { memo, useCallback, useMemo, useState } from 'react';
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+
+import DateSelector from '@/components/date-selector';
+import {
+  Button, Card, confirm, EmptyState, IconButton, Legend, Loading, RollNo, Screen, Sheet, Tick, useAction,
+} from '@/components/ui';
+import { C, T, tabular } from '@/constants/theme';
+import {
+  clearAttendance, dayKey, dayStats, mark, refreshHistory, refreshStudents, today, useSelectedClass, useStore, useStudents,
+} from '@/utils/store';
+import { Mark, Student } from '@/utils/types';
+
+type Mode = { kind: 'day'; date: string } | { kind: 'all' };
+
+const formatDay = (date: string, opts: Intl.DateTimeFormatOptions = { weekday: 'long', day: 'numeric', month: 'long' }) =>
+  new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, { ...opts, timeZone: 'UTC' });
 
 export default function AttendanceScreen() {
-  const router = useRouter();
-  const params = useLocalSearchParams();
-  const classId = params.classId as string;
-
-  const [attendance, setAttendance] = useState<(AttendanceRecord & { student?: Student })[]>([]);
+  const cls = useSelectedClass();
+  const classId = cls?.id;
+  const students = useStudents(classId);
+  const allMarks = useStore(s => s.marks);
+  const [view, setView] = useState<Mode>({ kind: 'day', date: today() });
+  const [picking, setPicking] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<'all' | 'today' | 'date'>('today');
-  const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
-  const [showDatePicker, setShowDatePicker] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
-  const loadAttendance = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     if (!classId) return;
-    try {
-      setLoading(true);
-      const records = await attendanceApi.getAll(classId);
-
-      const enrichedRecords = records
-        .sort((a, b) => b.timestamp - a.timestamp)
-        .map(record => ({
-          ...record,
-          student: {
-            id: record.studentId,
-            name: record.name || 'Unknown',
-            rollNumber: record.roll_number || '',
-            barcode: '',
-            classId: record.classId || '',
-          },
-        }));
-
-      setAttendance(enrichedRecords);
-    } catch (error) {
-      console.error('Failed to load attendance from API:', error);
-      Alert.alert('Connection Error', 'Failed to fetch latest records from database.');
-    } finally {
-      setLoading(false);
-    }
+    await Promise.all([refreshStudents(classId, force), refreshHistory(classId, force)]).catch(() => {});
+    setLoaded(true);
   }, [classId]);
+  useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  useEffect(() => {
-    if (!classId) {
-      Alert.alert('Error', 'No class selected');
-      router.back();
-      return;
-    }
-    loadAttendance();
-  }, [loadAttendance, classId]);
+  // Every recorded day for this class, newest first, with its totals.
+  const days = useMemo(() => {
+    if (!classId) return [];
+    const prefix = `${classId}|`;
+    return Object.keys(allMarks)
+      .filter(k => k.startsWith(prefix) && Object.keys(allMarks[k]).length > 0)
+      .map(k => k.slice(prefix.length))
+      .sort((a, b) => b.localeCompare(a))
+      .map(date => ({ date, ...dayStats(students, allMarks[dayKey(classId, date)]) }));
+  }, [allMarks, classId, students]);
+  const markedDates = useMemo(() => new Set(days.map(d => d.date)), [days]);
 
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadAttendance();
-    setRefreshing(false);
-  }, [loadAttendance]);
+  const date = view.kind === 'day' ? view.date : null;
+  const dayMarks = (classId && date && allMarks[dayKey(classId, date)]) || EMPTY;
+  const stats = useMemo(() => dayStats(students, dayMarks), [students, dayMarks]);
 
-  const filteredAttendance = 
-    filter === 'today' 
-      ? attendance.filter(r => r.date === new Date().toISOString().split('T')[0])
-      : filter === 'date'
-      ? attendance.filter(r => r.date === selectedDate)
-      : attendance;
+  const [clear, clearing] = useAction((d?: string) => clearAttendance(classId!, d), 'Could not clear attendance');
 
-  const presentCount = filteredAttendance.filter(r => r.status === 'present').length;
-  const absentCount = filteredAttendance.filter(r => r.status === 'absent').length;
+  const toggle = useCallback((st: Student) => {
+    if (!classId || !date) return;
+    mark(classId, date, [st.id], dayMarks[st.id]?.status === 'present' ? 'absent' : 'present');
+  }, [classId, date, dayMarks]);
 
-  const handleClearAttendance = () => {
-    const dateToShow = filter === 'today' ? 'today' : filter === 'date' ? selectedDate : 'all dates';
-    
-    Alert.alert(
-      'Clear Attendance',
-      `Are you sure you want to clear attendance records for ${dateToShow} in this class?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Clear',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              if (filter === 'today') {
-                await attendanceApi.deleteAll(classId, new Date().toISOString().split('T')[0]);
-              } else if (filter === 'date') {
-                await attendanceApi.deleteAll(classId, selectedDate);
-              } else {
-                // Clear all for this class
-                Alert.alert(
-                  'Clear All Records',
-                  'Delete ALL attendance records for THIS class?',
-                  [
-                    { text: 'Cancel', style: 'cancel' },
-                    {
-                      text: 'Delete All',
-                      style: 'destructive',
-                      onPress: async () => {
-                        await attendanceApi.deleteAll(classId);
-                        await loadAttendance();
-                      }
-                    }
-                  ]
-                );
-                return;
-              }
-              await loadAttendance();
-            } catch (error) {
-              Alert.alert('Error', 'Failed to clear attendance');
-            }
-          }
-        }
-      ]
-    );
-  };
+  const renderStudent = useCallback(({ item, index }: { item: Student; index: number }) => (
+    <StudentMarkRow student={item} status={dayMarks[item.id]?.status} first={index === 0} onToggle={toggle} />
+  ), [dayMarks, toggle]);
 
-  const renderAttendanceItem = ({ item, index }: { item: AttendanceRecord & { student?: Student }; index: number }) => (
-    <Animated.View entering={FadeInUp.delay(index * 30)} style={styles.attendanceCard}>
-      <View style={[styles.statusIndicator, { backgroundColor: item.status === 'present' ? '#22c55e' : '#ef4444' }]} />
-      <View style={styles.attendanceInfo}>
-        <Text style={styles.studentName}>{item.student?.name || 'Unknown'}</Text>
-        <Text style={styles.studentRoll}>{item.student?.rollNumber || ''}</Text>
-        <Text style={styles.attendanceDate}>{item.date}</Text>
+  if (!cls) return <Screen title="Attendance"><EmptyState icon="albums-outline" title="Pick a class first" /></Screen>;
+
+  const header = (
+    <View style={s.header}>
+      <View style={s.tabs}>
+        <Tab label="Today" active={view.kind === 'day' && view.date === today()} onPress={() => setView({ kind: 'day', date: today() })} />
+        <Tab
+          label={view.kind === 'day' && view.date !== today() ? formatDay(view.date, { day: 'numeric', month: 'short' }) : 'Pick a day'}
+          icon="calendar-outline"
+          active={view.kind === 'day' && view.date !== today()}
+          onPress={() => setPicking(true)}
+        />
+        <Tab label="All days" active={view.kind === 'all'} onPress={() => setView({ kind: 'all' })} />
       </View>
-      <View style={[styles.statusBadge, { backgroundColor: item.status === 'present' ? '#dcfce7' : '#fee2e2' }]}>
-        <Text style={[styles.statusText, { color: item.status === 'present' ? '#22c55e' : '#ef4444' }]}>
-          {item.status === 'present' ? 'Present' : 'Absent'}
-        </Text>
-      </View>
-    </Animated.View>
+
+      {view.kind === 'day' ? (
+        <Card style={s.summary}>
+          <Text style={T.meta}>{formatDay(view.date)}</Text>
+          <Text style={s.figure}>{stats.present}<Text style={s.figureOf}> of {stats.total} present</Text></Text>
+          <Legend items={[['Present', stats.present, C.present], ['Absent', stats.absent, C.absent], ['Unmarked', stats.unmarked, C.faint]]} />
+          <Text style={T.meta}>Tap a student to switch between present and absent</Text>
+        </Card>
+      ) : (
+        <Text style={[T.meta, tabular]}>{days.length} days recorded</Text>
+      )}
+    </View>
+  );
+
+  const footer = (
+    <Button
+      variant="danger"
+      icon="trash-outline"
+      loading={clearing}
+      style={s.clear}
+      title={view.kind === 'all' ? 'Clear all days' : 'Clear this day'}
+      onPress={() => view.kind === 'all'
+        ? confirm('Clear all days', `Delete every attendance record for ${cls.name}? This can’t be undone.`, 'Delete all', () => clear())
+        : confirm('Clear this day', `Delete attendance for ${formatDay(view.date)}?`, 'Clear', () => clear(view.date))}
+    />
+  );
+
+  const refreshControl = (
+    <RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await load(true); setRefreshing(false); }} />
   );
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar style="dark" />
-      
-      {/* Header */}
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-          <Ionicons name="arrow-back" size={28} color="#1e293b" />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>Attendance Records</Text>
-        <TouchableOpacity 
-          onPress={handleClearAttendance} 
-          style={styles.clearButton}
-          disabled={filteredAttendance.length === 0}
-        >
-          <Ionicons name="trash-outline" size={24} color={filteredAttendance.length === 0 ? '#cbd5e1' : '#ef4444'} />
-        </TouchableOpacity>
-      </View>
-
-      {/* Filter Tabs */}
-      <View style={styles.filterContainer}>
-        <TouchableOpacity 
-          style={[styles.filterTab, filter === 'today' && styles.filterTabActive]}
-          onPress={() => setFilter('today')}
-        >
-          <Text style={[styles.filterText, filter === 'today' && styles.filterTextActive]}>Today</Text>
-        </TouchableOpacity>
-        <TouchableOpacity 
-          style={[styles.filterTab, filter === 'date' && styles.filterTabActive]}
-          onPress={() => {
-            setFilter('date');
-            setShowDatePicker(true);
-          }}
-        >
-          <Ionicons 
-            name="calendar-outline" 
-            size={16} 
-            color={filter === 'date' ? '#fff' : '#64748b'} 
-          />
-          <Text style={[styles.filterText, filter === 'date' && styles.filterTextActive]}>
-            {filter === 'date' ? selectedDate : 'Date'}
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity 
-          style={[styles.filterTab, filter === 'all' && styles.filterTabActive]}
-          onPress={() => setFilter('all')}
-        >
-          <Text style={[styles.filterText, filter === 'all' && styles.filterTextActive]}>All</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Date Picker Modal */}
-      <Modal
-        visible={showDatePicker}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowDatePicker(false)}
-      >
-        <TouchableOpacity 
-          style={styles.modalOverlay}
-          activeOpacity={1}
-          onPress={() => setShowDatePicker(false)}
-        >
-          <View style={styles.datePickerContainer}>
-            <Text style={styles.datePickerTitle}>Select Date</Text>
-            <DateSelector
-              selectedDate={selectedDate}
-              onDateSelect={(date) => {
-                setSelectedDate(date);
-                setShowDatePicker(false);
-              }}
-            />
-          </View>
-        </TouchableOpacity>
-      </Modal>
-
-      {loading && !refreshing ? (
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#3b82f6" />
-          <Text style={styles.loadingText}>Loading Records...</Text>
-        </View>
-      ) : (
-        <>
-      {/* Stats */}
-      <View style={styles.statsContainer}>
-        <View style={[styles.statCard, { backgroundColor: '#dcfce7' }]}>
-          <Ionicons name="checkmark-circle" size={24} color="#22c55e" />
-          <Text style={[styles.statNumber, { color: '#22c55e' }]}>{presentCount}</Text>
-          <Text style={styles.statLabel}>Present</Text>
-        </View>
-        <View style={[styles.statCard, { backgroundColor: '#fee2e2' }]}>
-          <Ionicons name="close-circle" size={24} color="#ef4444" />
-          <Text style={[styles.statNumber, { color: '#ef4444' }]}>{absentCount}</Text>
-          <Text style={styles.statLabel}>Absent</Text>
-        </View>
-        <View style={[styles.statCard, { backgroundColor: '#dbeafe' }]}>
-          <Ionicons name="people" size={24} color="#3b82f6" />
-          <Text style={[styles.statNumber, { color: '#3b82f6' }]}>{filteredAttendance.length}</Text>
-          <Text style={styles.statLabel}>Total</Text>
-        </View>
-      </View>
-
-      {/* Attendance List */}
-      {filteredAttendance.length === 0 ? (
-        <View style={styles.emptyState}>
-          <Ionicons name="calendar-outline" size={64} color="#cbd5e1" />
-          <Text style={styles.emptyTitle}>No Records</Text>
-          <Text style={styles.emptySubtitle}>
-            {filter === 'today' ? 'No attendance taken today' : 'No attendance records yet'}
-          </Text>
-        </View>
+    <Screen title="Attendance" subtitle={cls.name} scroll={false}
+      right={<IconButton icon="calendar-outline" label="Pick a day" onPress={() => setPicking(true)} />}>
+      {view.kind === 'day' ? (
+        <FlatList
+          data={students}
+          keyExtractor={st => st.id}
+          renderItem={renderStudent}
+          extraData={dayMarks}
+          contentContainerStyle={s.list}
+          refreshControl={refreshControl}
+          ListHeaderComponent={header}
+          ListFooterComponent={students.length ? <><View style={s.listEnd} />{stats.present + stats.absent > 0 && footer}</> : undefined}
+          ListEmptyComponent={loaded ? <EmptyState icon="people-outline" title="No students in this class" /> : <Loading />}
+        />
       ) : (
         <FlatList
-          data={filteredAttendance}
-          renderItem={renderAttendanceItem}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.listContainer}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
-          showsVerticalScrollIndicator={false}
+          data={days}
+          keyExtractor={d => d.date}
+          contentContainerStyle={s.list}
+          refreshControl={refreshControl}
+          ListHeaderComponent={header}
+          renderItem={({ item, index }) => (
+            <Pressable
+              onPress={() => setView({ kind: 'day', date: item.date })}
+              style={({ pressed }) => [s.row, index === 0 ? s.rowFirst : s.divider, pressed && { backgroundColor: C.raised }]}
+            >
+              <View style={s.flex}>
+                <Text style={T.body}>{formatDay(item.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</Text>
+                <Text style={[T.meta, tabular]}>{item.present} present · {item.absent} absent</Text>
+              </View>
+              <View style={s.miniBar}>
+                <View style={{ flex: item.present, backgroundColor: C.present }} />
+                <View style={{ flex: item.absent, backgroundColor: C.absent }} />
+                <View style={{ flex: item.unmarked }} />
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={C.muted} />
+            </Pressable>
+          )}
+          ListFooterComponent={days.length ? <><View style={s.listEnd} />{footer}</> : undefined}
+          ListEmptyComponent={loaded ? <EmptyState icon="calendar-outline" title="No attendance yet" body="Days appear here once you mark students." /> : <Loading />}
         />
       )}
-      </>
-      )}
-    </SafeAreaView>
+
+      <Sheet visible={picking} onClose={() => setPicking(false)} title="Pick a day">
+        <DateSelector
+          selectedDate={view.kind === 'day' ? view.date : today()}
+          markedDates={markedDates}
+          onDateSelect={d => { setView({ kind: 'day', date: d }); setPicking(false); }}
+        />
+      </Sheet>
+    </Screen>
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
+const EMPTY: Record<string, Mark> = {};
+
+const StudentMarkRow = memo(function StudentMarkRow({ student, status, first, onToggle }: {
+  student: Student; status?: 'present' | 'absent'; first: boolean; onToggle: (s: Student) => void;
+}) {
+  return (
+    <Pressable
+      onPress={() => onToggle(student)}
+      accessibilityRole="button"
+      accessibilityHint="Switches between present and absent"
+      style={({ pressed }) => [s.row, first ? s.rowFirst : s.divider, pressed && { backgroundColor: C.raised }]}
+    >
+      <RollNo>{student.rollNumber}</RollNo>
+      <Text style={[T.body, s.flex]} numberOfLines={1}>{student.name}</Text>
+      <Text style={[T.meta, { color: status === 'absent' ? C.absent : status ? C.present : C.muted }]}>
+        {status === 'present' ? 'Present' : status === 'absent' ? 'Absent' : 'Not marked'}
+      </Text>
+      <Tick status={status} />
+    </Pressable>
+  );
+});
+
+function Tab({ label, active, onPress, icon }: { label: string; active: boolean; onPress: () => void; icon?: 'calendar-outline' }) {
+  return (
+    <Pressable onPress={onPress} accessibilityRole="tab" accessibilityState={{ selected: active }} style={[s.tab, active && s.tabActive]}>
+      {icon && <Ionicons name={icon} size={14} color={active ? C.text : C.text2} />}
+      <Text style={[s.tabText, active && { color: C.text, fontWeight: '500' }]} numberOfLines={1}>{label}</Text>
+    </Pressable>
+  );
+}
+
+const s = StyleSheet.create({
+  flex: { flex: 1 },
+  list: { paddingHorizontal: 20, paddingBottom: 40 },
+  header: { gap: 16, paddingBottom: 16 },
+  tabs: { flexDirection: 'row', backgroundColor: C.raised, borderRadius: 10, padding: 4, gap: 4 },
+  tab: { flex: 1, height: 36, borderRadius: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  tabActive: { backgroundColor: C.card, borderWidth: 1, borderColor: C.border },
+  tabText: { fontSize: 14, color: C.text2 },
+  summary: { padding: 20, gap: 12 },
+  figure: { fontSize: 32, fontWeight: '500', color: C.text, ...tabular },
+  figureOf: { fontSize: 16, fontWeight: '400', color: C.text2 },
+  row: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingHorizontal: 16,
+    backgroundColor: C.card, borderLeftWidth: 1, borderRightWidth: 1, borderColor: C.border,
   },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#f8fafc',
+  rowFirst: { borderTopWidth: 1, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
+  divider: { borderTopWidth: 1 },
+  listEnd: {
+    height: 8, backgroundColor: C.card, borderWidth: 1, borderTopWidth: 0, borderColor: C.border,
+    borderBottomLeftRadius: 16, borderBottomRightRadius: 16,
   },
-  loadingText: {
-    marginTop: 12,
-    fontSize: 16,
-    color: '#64748b',
-    fontWeight: '500',
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingVertical: 16,
-  },
-  backButton: {
-    padding: 4,
-  },
-  headerTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#1e293b',
-  },
-  clearButton: {
-    padding: 4,
-  },
-  filterContainer: {
-    flexDirection: 'row',
-    paddingHorizontal: 20,
-    marginBottom: 16,
-    gap: 8,
-  },
-  filterTab: {
-    flex: 1,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingVertical: 12,
-    borderRadius: 12,
-    backgroundColor: '#e2e8f0',
-    gap: 4,
-  },
-  filterTabActive: {
-    backgroundColor: '#3b82f6',
-  },
-  filterText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#64748b',
-  },
-  filterTextActive: {
-    color: '#fff',
-  },
-  statsContainer: {
-    flexDirection: 'row',
-    paddingHorizontal: 20,
-    gap: 12,
-    marginBottom: 20,
-  },
-  statCard: {
-    flex: 1,
-    borderRadius: 12,
-    padding: 16,
-    alignItems: 'center',
-  },
-  statNumber: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    marginTop: 8,
-  },
-  statLabel: {
-    fontSize: 12,
-    color: '#64748b',
-    marginTop: 4,
-  },
-  listContainer: {
-    paddingHorizontal: 20,
-    paddingBottom: 20,
-  },
-  attendanceCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  statusIndicator: {
-    width: 4,
-    height: 50,
-    borderRadius: 2,
-    marginRight: 12,
-  },
-  attendanceInfo: {
-    flex: 1,
-  },
-  studentName: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#1e293b',
-  },
-  studentRoll: {
-    fontSize: 14,
-    color: '#64748b',
-    marginTop: 2,
-  },
-  attendanceDate: {
-    fontSize: 12,
-    color: '#94a3b8',
-    marginTop: 2,
-  },
-  statusBadge: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-  },
-  statusText: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  emptyState: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 40,
-  },
-  emptyTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#64748b',
-    marginTop: 16,
-  },
-  emptySubtitle: {
-    fontSize: 14,
-    color: '#94a3b8',
-    marginTop: 8,
-    textAlign: 'center',
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  datePickerContainer: {
-    width: '100%',
-    maxWidth: 400,
-    backgroundColor: '#fff',
-    borderRadius: 16,
-    padding: 20,
-  },
-  datePickerTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#1e293b',
-    marginBottom: 16,
-    textAlign: 'center',
-  },
+  miniBar: { width: 64, height: 6, borderRadius: 3, overflow: 'hidden', flexDirection: 'row', backgroundColor: C.raised },
+  clear: { marginTop: 24 },
 });

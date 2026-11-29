@@ -1,563 +1,207 @@
-import { exportTemplateExcel, parseExcelFile, shareExcelFile } from '@/utils/excel';
-import { Student } from '@/utils/types';
-import { studentsApi } from '@/utils/api';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
-import { useRouter, useLocalSearchParams } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useState } from 'react';
-import { Alert, FlatList, RefreshControl, StyleSheet, Text, TextInput, TouchableOpacity, View, ActivityIndicator, Modal } from 'react-native';
-import Animated, { FadeInUp } from 'react-native-reanimated';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import CustomCamera from '@/components/Camera';
-import { faceApi } from '@/utils/api';
+import { File } from 'expo-file-system';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, FlatList, Modal, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import CameraCapture from '@/components/Camera';
+import {
+  Avatar, Button, EmptyState, Field, IconButton, Loading, RollNo, Screen, Sheet, useAction,
+} from '@/components/ui';
+import { C, T, tabular } from '@/constants/theme';
+import { buildTemplateSheet, parseStudentSheet, shareFile } from '@/utils/excel';
+import { addStudent, enrollFace, importStudents, refreshStudents, useSelectedClass, useStore, useStudents } from '@/utils/store';
+import { Student } from '@/utils/types';
 
 export default function StudentsScreen() {
-  const router = useRouter();
-  const params = useLocalSearchParams();
-  const classId = params.classId as string;
-  const className = params.className as string;
-  
-  const [students, setStudents] = useState<Student[]>([]);
-  const [filteredStudents, setFilteredStudents] = useState<Student[]>([]);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [refreshing, setRefreshing] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [showCamera, setShowCamera] = useState(false);
-  const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
-  const [enrollLoading, setEnrollLoading] = useState(false);
-  const [addModalVisible, setAddModalVisible] = useState(false);
-  const [newStudent, setNewStudent] = useState({ name: '', rollNumber: '', barcode: '' });
+  const cls = useSelectedClass();
+  const classId = cls?.id;
+  const students = useStudents(classId);
+  const loaded = useStore(s => !!classId && classId in s.students);
+  const params = useLocalSearchParams<{ import?: string }>();
+  const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
+  const [enrolling, setEnrolling] = useState<Student | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
+  useFocusEffect(useCallback(() => { if (classId) refreshStudents(classId).catch(() => {}); }, [classId]));
 
-  const loadStudents = useCallback(async () => {
+  const [runImport, importing] = useAction(async () => {
     if (!classId) return;
-    try {
-      setLoading(true);
-      const data = await studentsApi.getAll(classId);
-      setStudents(data);
-      setFilteredStudents(data);
-    } catch (error) {
-      console.error('Failed to load students:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, [classId]);
+    const pick = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
+    if (pick.canceled) return;
+    const file = pick.assets[0];
+    if (!/\.(xlsx|xls|csv)$/i.test(file.name ?? '')) throw new Error('Choose an Excel (.xlsx, .xls) or CSV file');
+    const rows = parseStudentSheet(await new File(file.uri).base64());
+    if (!rows.length) throw new Error('No students found. The sheet needs a “Name” column.');
+    const n = await importStudents(classId, rows);
+    Alert.alert('Import done', `${n} students are in ${cls?.name}.`);
+  }, 'Import failed');
 
-  useEffect(() => {
-    if (!classId) {
-      Alert.alert('Error', 'No class selected');
-      router.back();
-      return;
-    }
-    loadStudents();
-  }, [loadStudents, classId]);
+  // Home's "Import your class list" lands here and opens the picker straight away.
+  useEffect(() => { if (params.import === '1' && classId) runImport(); }, [params.import, classId, runImport]);
 
-  useEffect(() => {
-    if (searchQuery.trim() === '') {
-      setFilteredStudents(students);
-    } else {
-      const query = searchQuery.toLowerCase();
-      const filtered = students.filter(
-        s => s.name.toLowerCase().includes(query) || 
-             s.rollNumber.toLowerCase().includes(query) ||
-             s.barcode.toLowerCase().includes(query)
-      );
-      setFilteredStudents(filtered);
-    }
-  }, [searchQuery, students]);
+  const [template, templating] = useAction(async () => shareFile(buildTemplateSheet()), 'Could not create the template');
 
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadStudents();
-    setRefreshing(false);
-  }, [loadStudents]);
+  const [enroll, enrollBusy] = useAction(async (base64: string) => {
+    if (!enrolling) return;
+    await enrollFace(enrolling, base64);
+    Alert.alert('Face saved', `${enrolling.name} can now be marked by face.`);
+    setEnrolling(null);
+  }, 'Face not saved');
 
-  const handleImportData = async () => {
-    if (!classId) {
-      Alert.alert('Error', 'Please select a class first');
-      return;
-    }
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter(s => s.name.toLowerCase().includes(q) || s.rollNumber.toLowerCase().includes(q) || s.barcode.toLowerCase().includes(q));
+  }, [students, query]);
+  const enrolledCount = useMemo(() => students.filter(s => s.isFaceEnrolled).length, [students]);
 
-    try {
-      setImporting(true);
-      
-      const result = await DocumentPicker.getDocumentAsync({
-        type: [
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'application/vnd.ms-excel',
-          'application/excel',
-          'application/x-excel',
-          'application/x-msexcel',
-          'text/csv',
-          'text/comma-separated-values',
-          '*/*'
-        ],
-        copyToCacheDirectory: true,
-      });
+  const renderItem = useCallback(({ item, index }: { item: Student; index: number }) => (
+    <StudentRow student={item} first={index === 0} onEnroll={setEnrolling} />
+  ), []);
 
-      if (result.canceled) {
-        setImporting(false);
-        return;
-      }
-
-      const file = result.assets[0];
-      const fileName = file.name?.toLowerCase() || '';
-      if (!fileName.endsWith('.xlsx') && !fileName.endsWith('.xls') && !fileName.endsWith('.csv')) {
-        Alert.alert('Warning', 'Please select an Excel (.xlsx, .xls) or CSV (.csv) file');
-        setImporting(false);
-        return;
-      }
-      
-      let base64Content: string | null = null;
-      try {
-        const response = await fetch(file.uri);
-        const blob = await response.blob();
-        base64Content = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onloadend = () => {
-            const result = reader.result as string;
-            const base64 = result.split(',')[1];
-            resolve(base64);
-          };
-          reader.onerror = () => reject(new Error('Failed to read blob'));
-          reader.readAsDataURL(blob);
-        });
-      } catch (fileError) {
-        throw new Error('Could not read file: ' + (fileError instanceof Error ? fileError.message : 'Unknown error'));
-      }
-
-      if (!base64Content) throw new Error('Could not read file content');
-
-      const parsedStudents = await parseExcelFile(base64Content);
-      if (parsedStudents.length === 0) {
-        Alert.alert('Error', 'No valid student data found in the file.');
-        setImporting(false);
-        return;
-      }
-
-      await studentsApi.import(parsedStudents, classId);
-      await loadStudents();
-      
-      Alert.alert('Success', `Imported ${parsedStudents.length} students successfully!`);
-    } catch (error) {
-      console.error('Import error:', error);
-      Alert.alert('Error', 'Failed to import file: ' + (error instanceof Error ? error.message : 'Unknown error'));
-    } finally {
-      setImporting(false);
-    }
-  };
-
-  const handleAddStudent = async () => {
-    if (!newStudent.name || !newStudent.rollNumber || !newStudent.barcode) {
-      Alert.alert('Error', 'Please fill all fields');
-      return;
-    }
-
-    try {
-      setAdding(true);
-      await studentsApi.create(
-        newStudent.name,
-        newStudent.rollNumber,
-        newStudent.barcode,
-        classId
-      );
-      
-      setAddModalVisible(false);
-      setNewStudent({ name: '', rollNumber: '', barcode: '' });
-      await loadStudents();
-      Alert.alert('Success', 'Student added successfully');
-    } catch (error: any) {
-      Alert.alert('Error', error.message || 'Failed to add student');
-    } finally {
-      setAdding(false);
-    }
-  };
-
-  const handleEnrollFace = (student: Student) => {
-    setSelectedStudent(student);
-    setShowCamera(true);
-  };
-
-  const onCaptureFace = async (base64: string) => {
-    if (!selectedStudent) return;
-    
-    setShowCamera(false);
-    setEnrollLoading(true);
-
-    try {
-      const formData = new FormData();
-      formData.append('studentId', selectedStudent.id);
-      formData.append('name', selectedStudent.name);
-      formData.append('prn', selectedStudent.rollNumber); // Using rollNumber as PRN
-      formData.append('class_name', className || classId); 
-      
-      // Send base64 directly to avoid iOS "NSCocoaErrorDomain Code=258"
-      formData.append('photo_base64', base64);
-
-      const response = await faceApi.enroll(formData);
-
-      if (response.success) {
-        Alert.alert('Success', `Face registered for ${selectedStudent.name}`);
-        loadStudents(); // Refresh list to show updated status
-      }
-    } catch (error: any) {
-      console.error(error);
-      Alert.alert('Error', error.message || 'Face enrollment failed');
-    } finally {
-      setEnrollLoading(false);
-      setSelectedStudent(null);
-    }
-  };
-
-  const renderStudent = ({ item, index }: { item: Student; index: number }) => (
-    <Animated.View entering={FadeInUp.delay(index * 50)} style={styles.studentCard}>
-      <TouchableOpacity 
-        style={styles.studentInfo} 
-        onPress={() => router.push({
-          pathname: '/student-details',
-          params: { 
-            id: item.id,
-            name: item.name,
-            rollNumber: item.rollNumber,
-            barcode: item.barcode,
-            classId: item.classId,
-            className: className,
-            imageUrl: item.imageUrl,
-            isFaceEnrolled: item.isFaceEnrolled ? 'true' : 'false'
-          }
-        })}
-      >
-        <View style={styles.studentHeader}>
-          <Text style={styles.studentName}>{item.name}</Text>
-        </View>
-        <Text style={styles.studentRoll}>Roll: {item.rollNumber}</Text>
-        <Text style={styles.studentBarcode}>Barcode: {item.barcode}</Text>
-      </TouchableOpacity>
-      
-      <TouchableOpacity 
-        style={[styles.enrollButton, item.isFaceEnrolled && styles.enrollButtonDone]} 
-        onPress={() => !item.isFaceEnrolled && handleEnrollFace(item)}
-        disabled={enrollLoading || item.isFaceEnrolled}
-      >
-        <Ionicons 
-          name={item.isFaceEnrolled ? "checkmark-circle" : "person-add"} 
-          size={20} 
-          color={item.isFaceEnrolled ? "#10b981" : "#3b82f6"} 
-        />
-        <Text style={[styles.enrollButtonText, item.isFaceEnrolled && styles.enrollButtonTextDone]}>
-          {item.isFaceEnrolled ? "Enrolled" : "Enroll Face"}
-        </Text>
-      </TouchableOpacity>
-    </Animated.View>
-  );
-
+  if (!cls) {
+    return <Screen title="Students"><EmptyState icon="albums-outline" title="Pick a class first" action={<Button title="Classes" onPress={() => router.replace('/classes')} />} /></Screen>;
+  }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar style="dark" />
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-          <Ionicons name="arrow-back" size={28} color="#1e293b" />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>Students</Text>
-        <TouchableOpacity onPress={() => router.push('/face-group')} style={styles.backButton}>
-          <Ionicons name="people" size={24} color="#3b82f6" />
-        </TouchableOpacity>
-      </View>
-
-      <View style={styles.statsContainer}>
-        <View style={styles.statBox}>
-          <Text style={styles.statNumber}>{students.length}</Text>
-          <Text style={styles.statLabel}>Total Students</Text>
-        </View>
-      </View>
-
-      {students.length > 0 && (
-        <View style={styles.searchContainer}>
-          <Ionicons name="search" size={20} color="#94a3b8" style={styles.searchIcon} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search by name, roll number, or barcode..."
-            placeholderTextColor="#94a3b8"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
-        </View>
-      )}
-
-      <View style={styles.actionsContainer}>
-        <TouchableOpacity 
-          style={[styles.importButton, importing && styles.importingButton]}
-          onPress={handleImportData}
-          disabled={importing}
-        >
-          <Ionicons name="cloud-upload" size={24} color="#fff" />
-          <Text style={styles.importButtonText}>
-            {importing ? 'Importing...' : 'Import Data'}
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.addButton} onPress={() => setAddModalVisible(true)}>
-          <Ionicons name="person-add" size={20} color="#fff" />
-          <Text style={styles.addButtonText}>Add Student</Text>
-        </TouchableOpacity>
-      </View>
-      
-      {loading && !refreshing ? (
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#3b82f6" />
-          <Text style={styles.loadingText}>Loading Students...</Text>
-        </View>
-      ) : (
-        <FlatList
-          data={filteredStudents}
-          renderItem={renderStudent}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.listContainer}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
-          showsVerticalScrollIndicator={false}
-        />
-      )}
-
-      {showCamera && (
-        <View style={StyleSheet.absoluteFill}>
-          <CustomCamera 
-            onCapture={onCaptureFace} 
-            onClose={() => setShowCamera(false)} 
-          />
-        </View>
-      )}
-      
-      {enrollLoading && (
-        <View style={styles.overlay}>
-          <ActivityIndicator size="large" color="#fff" />
-          <Text style={styles.overlayText}>Processing Face...</Text>
-        </View>
-      )}
-
-      <Modal
-        visible={addModalVisible}
-        animationType="slide"
-        transparent={true}
-        onRequestClose={() => setAddModalVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Add New Student</Text>
-              <TouchableOpacity onPress={() => setAddModalVisible(false)}>
-                <Ionicons name="close" size={24} color="#64748b" />
-              </TouchableOpacity>
+    <Screen
+      title="Students"
+      subtitle={cls.name}
+      scroll={false}
+      right={<IconButton icon="add" label="Add student" tone="accent" onPress={() => setAdding(true)} />}
+    >
+      <FlatList
+        data={filtered}
+        keyExtractor={s => s.id}
+        renderItem={renderItem}
+        contentContainerStyle={s.list}
+        keyboardShouldPersistTaps="handled"
+        initialNumToRender={20}
+        windowSize={10}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => {
+          setRefreshing(true);
+          await refreshStudents(cls.id, true).catch(() => {});
+          setRefreshing(false);
+        }} />}
+        ListHeaderComponent={
+          <View style={s.header}>
+            <View style={s.summary}>
+              <Text style={[T.meta, tabular]}>{students.length} students · {enrolledCount} with face saved</Text>
             </View>
-
-            <View style={styles.formGroup}>
-              <Text style={styles.inputLabel}>Full Name</Text>
+            <View style={s.search}>
+              <Ionicons name="search" size={18} color={C.muted} />
               <TextInput
-                style={styles.input}
-                placeholder="Enter student name"
-                value={newStudent.name}
-                onChangeText={(text) => setNewStudent({ ...newStudent, name: text })}
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Search"
+                placeholderTextColor={C.muted}
+                style={s.searchInput}
+                autoCorrect={false}
+                clearButtonMode="while-editing"
               />
             </View>
-
-            <View style={styles.formGroup}>
-              <Text style={styles.inputLabel}>Roll Number / PRN</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Enter roll number"
-                value={newStudent.rollNumber}
-                onChangeText={(text) => setNewStudent({ ...newStudent, rollNumber: text })}
-              />
+            <View style={s.actions}>
+              <Button style={s.flex} variant="secondary" icon="cloud-upload-outline" title="Import" loading={importing} onPress={() => runImport()} />
+              <Button style={s.flex} variant="secondary" icon="document-outline" title="Template" loading={templating} onPress={() => template()} />
             </View>
-
-            <View style={styles.formGroup}>
-              <Text style={styles.inputLabel}>Barcode Value</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Enter barcode"
-                value={newStudent.barcode}
-                onChangeText={(text) => setNewStudent({ ...newStudent, barcode: text })}
-              />
-            </View>
-
-            <TouchableOpacity 
-              style={[styles.submitButton, adding && styles.disabledButton]} 
-              onPress={handleAddStudent}
-              disabled={adding}
-            >
-              {adding ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <>
-                  <Ionicons name="checkmark" size={20} color="#fff" />
-                  <Text style={styles.submitButtonText}>Create Student</Text>
-                </>
-              )}
-            </TouchableOpacity>
           </View>
-        </View>
-      </Modal>
-    </SafeAreaView>
+        }
+        ListFooterComponent={filtered.length ? <View style={s.listEnd} /> : undefined}
+        ListEmptyComponent={
+          !loaded ? <Loading label="Loading students" /> : query ? (
+            <EmptyState icon="search" title="No match" body={`Nobody matches “${query}”.`} />
+          ) : (
+            <EmptyState
+              icon="people-outline"
+              title="No students yet"
+              body="Import an Excel or CSV list, or add students one at a time."
+              action={<Button title="Import a class list" icon="cloud-upload-outline" onPress={() => runImport()} />}
+            />
+          )
+        }
+      />
 
+      <AddStudentSheet classId={cls.id} visible={adding} onClose={() => setAdding(false)} />
+
+      <Modal visible={!!enrolling} animationType="slide" onRequestClose={() => setEnrolling(null)}>
+        {enrolling && (
+          <CameraCapture
+            title={enrolling.name}
+            hint="Fit one face inside the oval"
+            guide="face"
+            busy={enrollBusy}
+            busyLabel="Saving face"
+            onCapture={b64 => enroll(b64).then(() => {})}
+            onClose={() => setEnrolling(null)}
+          />
+        )}
+      </Modal>
+    </Screen>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f8fafc' },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#f8fafc',
-  },
-  loadingText: {
-    marginTop: 12,
-    fontSize: 16,
-    color: '#64748b',
-    fontWeight: '500',
-  },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingVertical: 16 },
-  backButton: { padding: 4 },
-  headerTitle: { fontSize: 20, fontWeight: 'bold', color: '#1e293b' },
-  statsContainer: { paddingHorizontal: 20, marginBottom: 16 },
-  statBox: { backgroundColor: '#3b82f6', borderRadius: 16, padding: 20, alignItems: 'center' },
-  statNumber: { fontSize: 36, fontWeight: 'bold', color: '#fff' },
-  statLabel: { fontSize: 14, color: 'rgba(255,255,255,0.8)', marginTop: 4 },
-  searchContainer: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', marginHorizontal: 20, marginBottom: 16, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 12, elevation: 2 },
-  searchIcon: { marginRight: 8 },
-  searchInput: { flex: 1, fontSize: 16, color: '#1e293b' },
-  actionsContainer: { flexDirection: 'row', paddingHorizontal: 20, gap: 12, marginBottom: 20 },
-  importButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#22c55e', paddingVertical: 14, borderRadius: 12, gap: 8 },
-  importingButton: { backgroundColor: '#86efac' },
-  importButtonText: { color: '#fff', fontSize: 16, fontWeight: '600' },
-  addButton: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#3b82f6', paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, gap: 8 },
-  addButtonText: { color: '#fff', fontSize: 14, fontWeight: '600' },
-  listContainer: { paddingHorizontal: 20, paddingBottom: 20 },
-  studentCard: { 
-    backgroundColor: '#fff', 
-    borderRadius: 12, 
-    padding: 16, 
-    marginBottom: 12, 
-    elevation: 2,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  studentHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 4,
-  },
-  statusBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  statusText: {
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  studentInfo: { flex: 1, marginRight: 12 },
-  studentName: { fontSize: 18, fontWeight: 'bold', color: '#1e293b' },
-  studentRoll: { fontSize: 14, color: '#64748b', marginTop: 2 },
-  studentBarcode: { fontSize: 12, color: '#94a3b8', marginTop: 2 },
-  enrollButton: {
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    backgroundColor: '#eff6ff',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  enrollButtonText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#3b82f6',
-  },
-  enrollButtonDone: {
-    backgroundColor: '#ecfdf5',
-  },
-  enrollButtonTextDone: {
-    color: '#10b981',
-  },
-  overlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    zIndex: 1000,
-  },
-  overlayText: {
-    color: '#fff',
-    marginTop: 10,
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'flex-end',
-  },
-  modalContent: {
-    backgroundColor: '#fff',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: 24,
-    minHeight: 450,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 24,
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#1e293b',
-  },
-  formGroup: {
-    marginBottom: 20,
-  },
-  inputLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#64748b',
-    marginBottom: 8,
-  },
-  input: {
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    fontSize: 16,
-    color: '#1e293b',
-  },
-  submitButton: {
-    backgroundColor: '#3b82f6',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 16,
-    borderRadius: 12,
-    marginTop: 12,
-    gap: 8,
-  },
-  submitButtonText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  disabledButton: {
-    opacity: 0.6,
-  },
+const StudentRow = memo(function StudentRow({ student, first, onEnroll }: { student: Student; first: boolean; onEnroll: (s: Student) => void }) {
+  return (
+    <Pressable
+      onPress={() => router.push({ pathname: '/student-details', params: { id: student.id } })}
+      style={({ pressed }) => [s.row, first ? s.rowFirst : s.divider, pressed && { backgroundColor: C.raised }]}
+    >
+      <RollNo>{student.rollNumber}</RollNo>
+      <Avatar name={student.name} uri={student.imageUrl} size={40} />
+      <View style={s.flex}>
+        <Text style={T.body} numberOfLines={1}>{student.name}</Text>
+        <Text style={[T.meta, tabular]} numberOfLines={1}>{student.barcode}</Text>
+      </View>
+      {student.isFaceEnrolled ? (
+        <Ionicons name="happy-outline" size={20} color={C.present} accessibilityLabel="Face saved" />
+      ) : (
+        <IconButton icon="camera-outline" label={`Save face for ${student.name}`} onPress={() => onEnroll(student)} />
+      )}
+    </Pressable>
+  );
 });
 
+function AddStudentSheet({ classId, visible, onClose }: { classId: string; visible: boolean; onClose: () => void }) {
+  const [name, setName] = useState('');
+  const [roll, setRoll] = useState('');
+  const [barcode, setBarcode] = useState('');
+  const [save, busy] = useAction(async () => {
+    if (!name.trim() || !roll.trim()) throw new Error('Enter a name and roll number');
+    await addStudent(classId, name.trim(), roll.trim(), barcode.trim() || roll.trim());
+    setName(''); setRoll(''); setBarcode('');
+    onClose();
+  }, 'Student not added');
+
+  return (
+    <Sheet visible={visible} onClose={onClose} title="Add student">
+      <Field label="Full name" value={name} onChangeText={setName} placeholder="Aarav Sharma" autoFocus />
+      <Field label="Roll number" value={roll} onChangeText={setRoll} placeholder="12" />
+      <Field label="Barcode on ID card (optional)" value={barcode} onChangeText={setBarcode} placeholder="Same as roll number if empty" autoCapitalize="none" />
+      <Button title="Add student" onPress={() => save()} loading={busy} />
+    </Sheet>
+  );
+}
+
+const s = StyleSheet.create({
+  flex: { flex: 1 },
+  list: { paddingHorizontal: 20, paddingBottom: 40 },
+  header: { gap: 12, paddingBottom: 16 },
+  summary: { flexDirection: 'row' },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 44, paddingHorizontal: 12, borderRadius: 10, backgroundColor: C.card, borderWidth: 1, borderColor: C.border },
+  searchInput: { flex: 1, fontSize: 16, color: C.text },
+  actions: { flexDirection: 'row', gap: 12 },
+  row: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, paddingHorizontal: 12,
+    backgroundColor: C.card, borderLeftWidth: 1, borderRightWidth: 1, borderColor: C.border,
+  },
+  rowFirst: { borderTopWidth: 1, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
+  divider: { borderTopWidth: 1 },
+  // Closes the card drawn by the rows (rows carry top/left/right borders so dividers don't double up).
+  listEnd: {
+    height: 8, backgroundColor: C.card, borderWidth: 1, borderTopWidth: 0, borderColor: C.border,
+    borderBottomLeftRadius: 16, borderBottomRightRadius: 16,
+  },
+});

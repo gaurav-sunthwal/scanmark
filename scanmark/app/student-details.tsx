@@ -1,497 +1,135 @@
-import { Student } from '@/utils/types';
-import { Ionicons } from '@expo/vector-icons';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
-import React, { useState } from 'react';
-import { ActivityIndicator, Image, ScrollView, StyleSheet, Text, TouchableOpacity, View, Alert, RefreshControl } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import CustomCamera from '@/components/Camera';
-import { faceApi, studentsApi } from '@/utils/api';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
+import { Alert, Modal, StyleSheet, Text, View } from 'react-native';
 
-export default function StudentDetailsScreen() {
-  const router = useRouter();
-  const params = useLocalSearchParams();
-  
-  // Parse student data from params
-  const student = {
-    id: params.id as string,
-    name: params.name as string,
-    rollNumber: params.rollNumber as string,
-    barcode: params.barcode as string,
-    classId: params.classId as string,
-    imageUrl: params.imageUrl as string,
-    isFaceEnrolled: params.isFaceEnrolled === 'true',
-  } as Student;
+import CameraCapture from '@/components/Camera';
+import { Avatar, Button, Card, confirm, EmptyState, Row, Screen, SectionLabel, Tick, useAction } from '@/components/ui';
+import { C, mono, T, tabular } from '@/constants/theme';
+import { enrollFace, refreshHistory, removeFace, useClassById, useStore } from '@/utils/store';
 
-  const className = params.className as string;
-
-  const [imageError, setImageError] = React.useState(false);
-  const [imageLoading, setImageLoading] = React.useState(true);
-  const [isRefreshing, setIsRefreshing] = React.useState(false);
-  const [actionLoading, setActionLoading] = React.useState(false);
-  const [studentData, setStudentData] = React.useState<Student>(student);
-  const [showCamera, setShowCamera] = useState(false);
-
-  const imageUrl = studentData.imageUrl;
-
-  const handleRefresh = async () => {
-    setIsRefreshing(true);
-    setImageError(false);
-    setImageLoading(true);
-    try {
-      // Re-fetch students to get latest enrollment status
-      // We don't have a single student fetch API yet, so we fetch all for this class
-      if (studentData.classId) {
-        const students = await studentsApi.getAll(studentData.classId);
-        const updatedStudent = students.find(s => s.id === studentData.id);
-        if (updatedStudent) {
-          setStudentData(updatedStudent);
-        }
-      }
-    } catch (error) {
-      console.error('Refresh failed:', error);
-    } finally {
-      setIsRefreshing(false);
+export default function StudentDetails() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const student = useStore(s => {
+    for (const list of Object.values(s.students)) {
+      const hit = list.find(st => st.id === id);
+      if (hit) return hit;
     }
-  };
+    return null;
+  });
+  const cls = useClassById(student?.classId);
+  const marksByKey = useStore(s => s.marks);
+  const [camera, setCamera] = useState(false);
 
-  const handleRemoveFace = async () => {
-    Alert.alert(
-      'Remove Face Data',
-      'Are you sure you want to remove the face recognition data for this student?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { 
-          text: 'Remove', 
-          style: 'destructive',
-          onPress: async () => {
-            console.log('DEBUG: Removing face data for student ID:', studentData.id);
-            if (!studentData.id || studentData.id === 'undefined') {
-              Alert.alert('Error', 'Invalid student ID');
-              return;
-            }
-            setActionLoading(true);
-            try {
-              // 1. Delete from FastAPI/DynamoDB/S3
-              await faceApi.remove(studentData.rollNumber);
-              
-              Alert.alert('Success', 'Face data removed successfully');
-              handleRefresh(); // Refresh UI
-            } catch (error: any) {
-              Alert.alert('Error', error.message || 'Failed to remove face data');
-            } finally {
-              setActionLoading(false);
-            }
-          }
-        },
-      ]
+  useEffect(() => {
+    if (student) refreshHistory(student.classId).catch(() => {});
+  }, [student?.classId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // This student's mark on every recorded day of the class, newest first.
+  const history = useMemo(() => {
+    if (!student) return [];
+    const prefix = `${student.classId}|`;
+    return Object.entries(marksByKey)
+      .filter(([k]) => k.startsWith(prefix))
+      .map(([k, marks]) => ({ date: k.slice(prefix.length), mark: marks[student.id] }))
+      .filter(d => d.mark)
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [marksByKey, student]);
+  const presentDays = history.filter(d => d.mark.status === 'present').length;
+
+  const [save, saving] = useAction(async (base64: string) => {
+    if (!student) return;
+    await enrollFace(student, base64);
+    setCamera(false);
+    Alert.alert('Face saved', `${student.name} can now be marked by face.`);
+  }, 'Face not saved');
+  const [remove, removing] = useAction(async () => { if (student) await removeFace(student); }, 'Could not remove the face');
+
+  if (!student) {
+    return (
+      <Screen title="Student">
+        <EmptyState icon="person-outline" title="Student not found" body="They may have been removed from the class." action={<Button title="Back" onPress={() => router.back()} />} />
+      </Screen>
     );
-  };
-
-  const onCaptureFace = async (base64: string) => {
-    if (!studentData.id || studentData.id === 'undefined') {
-      Alert.alert('Error', 'Invalid student ID');
-      return;
-    }
-    setShowCamera(false);
-    setActionLoading(true);
-    try {
-      const formData = new FormData();
-      formData.append('studentId', studentData.id);
-      formData.append('name', studentData.name);
-      formData.append('prn', studentData.rollNumber);
-      formData.append('class_name', params.className as string || 'Student');
-      formData.append('photo_base64', base64);
-
-      const response = await faceApi.enroll(formData);
-      if (response.success) {
-        Alert.alert('Success', `Face registered for ${studentData.name}`);
-        handleRefresh();
-      }
-    } catch (error: any) {
-      Alert.alert('Error', error.message || 'Face enrollment failed');
-    } finally {
-      setActionLoading(false);
-    }
-  };
+  }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar style="dark" />
-      
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-          <Ionicons name="arrow-back" size={28} color="#1e293b" />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>Student Profile</Text>
-        <TouchableOpacity onPress={handleRefresh} style={styles.backButton}>
-          <Ionicons name="refresh" size={24} color="#3b82f6" />
-        </TouchableOpacity>
+    <Screen title="Student">
+      <Card style={s.idCard}>
+        <Avatar name={student.name} uri={student.imageUrl} size={88} />
+        <View style={s.idText}>
+          <Text style={T.title} numberOfLines={2}>{student.name}</Text>
+          <Text style={[T.secondary, tabular]}>Roll {student.rollNumber}</Text>
+          <Text style={s.barcode} numberOfLines={1}>{student.barcode}</Text>
+        </View>
+      </Card>
+
+      <Card>
+        <Row first icon="albums-outline" title={cls?.name ?? 'Class'} subtitle="Class" />
+        <Row
+          icon={student.isFaceEnrolled ? 'happy-outline' : 'scan-outline'}
+          title={student.isFaceEnrolled ? 'Face saved' : 'No face saved'}
+          subtitle={student.isFaceEnrolled ? 'Can be marked by face and in group photos' : 'Save a photo to mark this student by face'}
+          right={<View />}
+        />
+      </Card>
+
+      <View style={s.actions}>
+        <Button
+          style={s.flex}
+          icon="camera-outline"
+          title={student.isFaceEnrolled ? 'Retake face' : 'Save face'}
+          onPress={() => setCamera(true)}
+        />
+        {student.isFaceEnrolled && (
+          <Button
+            style={s.flex}
+            variant="danger"
+            icon="trash-outline"
+            title="Remove face"
+            loading={removing}
+            onPress={() => confirm('Remove face', `${student.name} will need a new photo to be marked by face.`, 'Remove', () => remove())}
+          />
+        )}
       </View>
 
-      <ScrollView 
-        contentContainerStyle={styles.scrollContent} 
-        showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} />}
-      >
-        <View style={styles.imageContainer}>
-          {!imageError ? (
-            <>
-              <Image
-                source={{ uri: imageUrl }}
-                style={styles.profileImage}
-                onLoadStart={() => {
-                  setImageLoading(true);
-                  setImageError(false);
-                }}
-                onLoadEnd={() => setImageLoading(false)}
-                onError={(e) => {
-                  console.warn('Image load error:', e.nativeEvent);
-                  setImageError(true);
-                  setImageLoading(false);
-                }}
-              />
-              {imageLoading && (
-                <View style={[styles.profileImage, styles.loaderContainer]}>
-                  <ActivityIndicator color="#3b82f6" />
-                </View>
-              )}
-            </>
-          ) : (
-            <View style={[styles.profileImage, styles.placeholderImage]}>
-              <Ionicons name="person" size={60} color="#94a3b8" />
-              {studentData.isFaceEnrolled && (
-                <TouchableOpacity 
-                  style={styles.retryBadge} 
-                  onPress={handleRefresh}
-                >
-                  <Ionicons name="refresh" size={14} color="#fff" />
-                  <Text style={styles.retryText}>Retry</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          )}
-          <View style={styles.nameBadge}>
-            <Text style={styles.detailName}>{studentData.name}</Text>
-            <Text style={styles.detailClass}>{className || 'Student'}</Text>
-          </View>
-        </View>
-
-        <View style={styles.infoCard}>
-          <Text style={styles.cardTitle}>Basic Information</Text>
-          
-          <View style={styles.infoRow}>
-            <View style={styles.iconBox}>
-              <Ionicons name="person" size={20} color="#3b82f6" />
-            </View>
-            <View style={styles.infoText}>
-              <Text style={styles.infoLabel}>Full Name</Text>
-              <Text style={styles.infoValue}>{studentData.name}</Text>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.infoRow}>
-            <View style={styles.iconBox}>
-              <Ionicons name="card" size={20} color="#10b981" />
-            </View>
-            <View style={styles.infoText}>
-              <Text style={styles.infoLabel}>Roll Number / PRN</Text>
-              <Text style={styles.infoValue}>{studentData.rollNumber}</Text>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.infoRow}>
-            <View style={styles.iconBox}>
-              <Ionicons name="barcode" size={20} color="#f59e0b" />
-            </View>
-            <View style={styles.infoText}>
-              <Text style={styles.infoLabel}>Barcode</Text>
-              <Text style={styles.infoValue}>{studentData.barcode}</Text>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.infoRow}>
-            <View style={styles.iconBox}>
-              <Ionicons name="school" size={20} color="#8b5cf6" />
-            </View>
-            <View style={styles.infoText}>
-              <Text style={styles.infoLabel}>Class ID</Text>
-              <Text style={styles.infoValue}>{studentData.classId}</Text>
-            </View>
-          </View>
-        </View>
-
-        <View style={[styles.statusCard, !studentData.isFaceEnrolled && styles.statusCardError]}>
-          <View style={[styles.statusIndicator, { backgroundColor: studentData.isFaceEnrolled ? '#22c55e' : '#ef4444' }]} />
-          <View>
-            <Text style={[styles.statusTitle, !studentData.isFaceEnrolled && styles.statusTitleError]}>
-              {studentData.isFaceEnrolled ? 'Face Enrolled' : 'Face Not Enrolled'}
+      <SectionLabel right={history.length ? <Text style={[T.meta, tabular]}>{presentDays} of {history.length} days present</Text> : undefined}>
+        Attendance
+      </SectionLabel>
+      <Card>
+        {history.length === 0 ? (
+          <EmptyState icon="calendar-outline" title="No attendance yet" body="Days this student is marked will show here." />
+        ) : history.slice(0, 60).map((d, i) => (
+          <View key={d.date} style={[s.day, i > 0 && s.divider]}>
+            <Text style={[T.body, s.flex, tabular]}>
+              {new Date(`${d.date}T00:00:00Z`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })}
             </Text>
-            <Text style={[styles.statusSubtitle, !studentData.isFaceEnrolled && styles.statusSubtitleError]}>
-              {studentData.isFaceEnrolled 
-                ? 'Student can mark attendance using face'
-                : 'Please enroll the student to use face recognition'}
-            </Text>
+            <Text style={T.meta}>{d.mark.status === 'present' ? 'Present' : 'Absent'}</Text>
+            <Tick status={d.mark.status} />
           </View>
-        </View>
+        ))}
+      </Card>
 
-        <View style={styles.actionButtonsContainer}>
-          <TouchableOpacity 
-            style={[styles.actionButton, styles.enrollButton]} 
-            onPress={() => setShowCamera(true)}
-            disabled={actionLoading}
-          >
-            <Ionicons name="camera" size={20} color="#fff" />
-            <Text style={styles.actionButtonText}>
-              {studentData.isFaceEnrolled ? 'Re-enroll Face' : 'Enroll Face'}
-            </Text>
-          </TouchableOpacity>
-
-          {studentData.isFaceEnrolled && (
-            <TouchableOpacity 
-              style={[styles.actionButton, styles.removeButton]} 
-              onPress={handleRemoveFace}
-              disabled={actionLoading}
-            >
-              <Ionicons name="trash" size={20} color="#ef4444" />
-              <Text style={[styles.actionButtonText, { color: '#ef4444' }]}>Remove Face Data</Text>
-            </TouchableOpacity>
-          )}
-        </View>
-      </ScrollView>
-
-      {showCamera && (
-        <View style={StyleSheet.absoluteFill}>
-          <CustomCamera 
-            onCapture={onCaptureFace} 
-            onClose={() => setShowCamera(false)} 
-          />
-        </View>
-      )}
-
-      {actionLoading && (
-        <View style={styles.overlay}>
-          <ActivityIndicator size="large" color="#fff" />
-          <Text style={styles.overlayText}>Updating...</Text>
-        </View>
-      )}
-    </SafeAreaView>
+      <Modal visible={camera} animationType="slide" onRequestClose={() => setCamera(false)}>
+        <CameraCapture
+          title={student.name}
+          hint="Fit one face inside the oval"
+          guide="face"
+          busy={saving}
+          busyLabel="Saving face"
+          onCapture={b64 => save(b64).then(() => {})}
+          onClose={() => setCamera(false)}
+        />
+      </Modal>
+    </Screen>
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingVertical: 16,
-    backgroundColor: '#fff',
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-  },
-  backButton: {
-    padding: 4,
-  },
-  headerTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#1e293b',
-  },
-  scrollContent: {
-    padding: 20,
-  },
-  imageContainer: {
-    alignItems: 'center',
-    marginBottom: 24,
-  },
-  profileImage: {
-    width: 150,
-    height: 150,
-    borderRadius: 75,
-    backgroundColor: '#e2e8f0',
-    borderWidth: 4,
-    borderColor: '#fff',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 8,
-    elevation: 5,
-  },
-  placeholderImage: {
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#f1f5f9',
-  },
-  loaderContainer: {
-    position: 'absolute',
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: 'rgba(241, 245, 249, 0.5)',
-  },
-  nameBadge: {
-    marginTop: 16,
-    alignItems: 'center',
-  },
-  detailName: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#1e293b',
-  },
-  detailClass: {
-    fontSize: 16,
-    color: '#64748b',
-    marginTop: 4,
-  },
-  infoCard: {
-    backgroundColor: '#fff',
-    borderRadius: 20,
-    padding: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 15,
-    elevation: 2,
-  },
-  retryBadge: {
-    position: 'absolute',
-    bottom: 10,
-    backgroundColor: '#3b82f6',
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 12,
-    gap: 4,
-  },
-  retryText: {
-    color: '#fff',
-    fontSize: 10,
-    fontWeight: 'bold',
-  },
-  cardTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#1e293b',
-    marginBottom: 20,
-  },
-  infoRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  iconBox: {
-    width: 40,
-    height: 40,
-    borderRadius: 10,
-    backgroundColor: '#f1f5f9',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 16,
-  },
-  infoText: {
-    flex: 1,
-  },
-  infoLabel: {
-    fontSize: 12,
-    color: '#94a3b8',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  infoValue: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#1e293b',
-    marginTop: 2,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: '#f1f5f9',
-    marginVertical: 16,
-  },
-  statusCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#f0fdf4',
-    borderRadius: 16,
-    padding: 16,
-    marginTop: 20,
-    borderWidth: 1,
-    borderColor: '#dcfce7',
-  },
-  statusCardError: {
-    backgroundColor: '#fef2f2',
-    borderColor: '#fee2e2',
-  },
-  statusIndicator: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    marginRight: 12,
-  },
-  statusTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#166534',
-  },
-  statusTitleError: {
-    color: '#991b1b',
-  },
-  statusSubtitle: {
-    fontSize: 12,
-    color: '#15803d',
-    marginTop: 2,
-  },
-  statusSubtitleError: {
-    color: '#b91c1c',
-  },
-  actionButtonsContainer: {
-    marginTop: 24,
-    gap: 12,
-    marginBottom: 40,
-  },
-  actionButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 14,
-    borderRadius: 12,
-    gap: 8,
-    borderWidth: 1,
-  },
-  enrollButton: {
-    backgroundColor: '#3b82f6',
-    borderColor: '#3b82f6',
-  },
-  removeButton: {
-    backgroundColor: '#fff',
-    borderColor: '#fee2e2',
-  },
-  actionButtonText: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#fff',
-  },
-  overlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    zIndex: 1000,
-  },
-  overlayText: {
-    color: '#fff',
-    marginTop: 10,
-    fontSize: 16,
-    fontWeight: '600',
-  },
+const s = StyleSheet.create({
+  flex: { flex: 1 },
+  idCard: { flexDirection: 'row', alignItems: 'center', gap: 16, padding: 20 },
+  idText: { flex: 1, gap: 4 },
+  barcode: { fontSize: 13, color: C.muted, fontFamily: mono, letterSpacing: 1 },
+  actions: { flexDirection: 'row', gap: 12 },
+  day: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 48, paddingHorizontal: 16 },
+  divider: { borderTopWidth: 1, borderTopColor: C.border },
 });

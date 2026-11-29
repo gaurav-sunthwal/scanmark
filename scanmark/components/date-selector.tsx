@@ -1,112 +1,55 @@
-import { Ionicons } from '@expo/vector-icons';
 import { useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-interface DateSelectorProps {
+import { IconButton } from '@/components/ui';
+import { C, T, tabular } from '@/constants/theme';
+import { today } from '@/utils/store';
+
+const WEEK = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** Month calendar. Days with records get a dot; future days are disabled. */
+export default function DateSelector({ selectedDate, onDateSelect, markedDates }: {
   selectedDate: string;
   onDateSelect: (date: string) => void;
-}
-
-export default function DateSelector({ selectedDate, onDateSelect }: DateSelectorProps) {
-  const [currentMonth, setCurrentMonth] = useState(new Date());
-
-  const getDaysInMonth = (date: Date) => {
-    const year = date.getFullYear();
-    const month = date.getMonth();
-    const firstDay = new Date(year, month, 1);
-    const lastDay = new Date(year, month + 1, 0);
-    const daysInMonth = lastDay.getDate();
-    const startingDayOfWeek = firstDay.getDay();
-
-    const days: (number | null)[] = [];
-    
-    // Add empty slots for days before the first day of the month
-    for (let i = 0; i < startingDayOfWeek; i++) {
-      days.push(null);
-    }
-    
-    // Add all days of the month
-    for (let i = 1; i <= daysInMonth; i++) {
-      days.push(i);
-    }
-    
-    return days;
-  };
-
-  const formatDate = (day: number): string => {
-    const year = currentMonth.getFullYear();
-    const month = String(currentMonth.getMonth() + 1).padStart(2, '0');
-    const dayStr = String(day).padStart(2, '0');
-    return `${year}-${month}-${dayStr}`;
-  };
-
-  const changeMonth = (direction: 'prev' | 'next') => {
-    const newMonth = new Date(currentMonth);
-    if (direction === 'prev') {
-      newMonth.setMonth(newMonth.getMonth() - 1);
-    } else {
-      newMonth.setMonth(newMonth.getMonth() + 1);
-    }
-    setCurrentMonth(newMonth);
-  };
-
-  const monthName = currentMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-  const days = getDaysInMonth(currentMonth);
-  const weekDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  markedDates?: Set<string>;
+}) {
+  const [month, setMonth] = useState(() => {
+    const [y, m] = selectedDate.split('-').map(Number);
+    return { y, m: m - 1 };
+  });
+  const first = new Date(month.y, month.m, 1);
+  const daysInMonth = new Date(month.y, month.m + 1, 0).getDate();
+  const cells: (number | null)[] = [...Array(first.getDay()).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)];
+  const now = today();
+  const shift = (d: number) => setMonth(({ y, m }) => ({ y: m + d < 0 ? y - 1 : m + d > 11 ? y + 1 : y, m: (m + d + 12) % 12 }));
 
   return (
-    <View style={styles.container}>
-      {/* Month Navigation */}
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => changeMonth('prev')} style={styles.navButton}>
-          <Ionicons name="chevron-back" size={24} color="#3b82f6" />
-        </TouchableOpacity>
-        <Text style={styles.monthText}>{monthName}</Text>
-        <TouchableOpacity onPress={() => changeMonth('next')} style={styles.navButton}>
-          <Ionicons name="chevron-forward" size={24} color="#3b82f6" />
-        </TouchableOpacity>
+    <View style={s.root}>
+      <View style={s.header}>
+        <IconButton icon="chevron-back" label="Previous month" onPress={() => shift(-1)} />
+        <Text style={T.section}>{first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</Text>
+        <IconButton icon="chevron-forward" label="Next month" onPress={() => shift(1)} />
       </View>
-
-      {/* Week Days */}
-      <View style={styles.weekDays}>
-        {weekDays.map((day) => (
-          <View key={day} style={styles.weekDay}>
-            <Text style={styles.weekDayText}>{day}</Text>
-          </View>
-        ))}
-      </View>
-
-      {/* Calendar Days */}
-      <View style={styles.daysGrid}>
-        {days.map((day, index) => {
-          if (day === null) {
-            return <View key={`empty-${index}`} style={styles.dayCell} />;
-          }
-
-          const dateStr = formatDate(day);
-          const isSelected = dateStr === selectedDate;
-          const isToday = dateStr === new Date().toISOString().split('T')[0];
-
+      <View style={s.grid}>
+        {WEEK.map((d, i) => <Text key={i} style={[s.cell, s.week]}>{d}</Text>)}
+        {cells.map((day, i) => {
+          if (!day) return <View key={`e${i}`} style={s.cell} />;
+          const date = `${month.y}-${pad(month.m + 1)}-${pad(day)}`;
+          const selected = date === selectedDate;
+          const future = date > now;
           return (
-            <TouchableOpacity
-              key={dateStr}
-              style={[
-                styles.dayCell,
-                isSelected && styles.selectedDay,
-                isToday && !isSelected && styles.todayDay,
-              ]}
-              onPress={() => onDateSelect(dateStr)}
+            <Pressable
+              key={date}
+              disabled={future}
+              onPress={() => onDateSelect(date)}
+              accessibilityRole="button"
+              accessibilityState={{ selected, disabled: future }}
+              style={[s.cell, s.day, selected && s.selected, date === now && !selected && s.today]}
             >
-              <Text
-                style={[
-                  styles.dayText,
-                  isSelected && styles.selectedDayText,
-                  isToday && !isSelected && styles.todayDayText,
-                ]}
-              >
-                {day}
-              </Text>
-            </TouchableOpacity>
+              <Text style={[s.dayText, selected && { color: C.onAccent }, future && { color: C.faint }]}>{day}</Text>
+              {markedDates?.has(date) && <View style={[s.dot, selected && { backgroundColor: C.onAccent }]} />}
+            </Pressable>
           );
         })}
       </View>
@@ -114,70 +57,15 @@ export default function DateSelector({ selectedDate, onDateSelect }: DateSelecto
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    padding: 16,
-  },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  navButton: {
-    padding: 8,
-  },
-  monthText: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#1e293b',
-  },
-  weekDays: {
-    flexDirection: 'row',
-    marginBottom: 8,
-  },
-  weekDay: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 8,
-  },
-  weekDayText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#64748b',
-  },
-  daysGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-  },
-  dayCell: {
-    width: '14.28%',
-    aspectRatio: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 4,
-  },
-  selectedDay: {
-    backgroundColor: '#3b82f6',
-    borderRadius: 8,
-  },
-  todayDay: {
-    borderWidth: 2,
-    borderColor: '#3b82f6',
-    borderRadius: 8,
-  },
-  dayText: {
-    fontSize: 16,
-    color: '#1e293b',
-  },
-  selectedDayText: {
-    color: '#fff',
-    fontWeight: 'bold',
-  },
-  todayDayText: {
-    color: '#3b82f6',
-    fontWeight: 'bold',
-  },
+const s = StyleSheet.create({
+  root: { gap: 12 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap' },
+  cell: { width: `${100 / 7}%`, aspectRatio: 1, alignItems: 'center', justifyContent: 'center' },
+  week: { fontSize: 12, color: C.muted, textAlign: 'center', textAlignVertical: 'center', lineHeight: 40 },
+  day: { borderRadius: 10 },
+  selected: { backgroundColor: C.accent },
+  today: { borderWidth: 1, borderColor: C.accent },
+  dayText: { fontSize: 15, color: C.text, ...tabular },
+  dot: { position: 'absolute', bottom: 6, width: 4, height: 4, borderRadius: 2, backgroundColor: C.accent },
 });

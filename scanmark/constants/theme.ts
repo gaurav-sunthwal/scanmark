@@ -1,53 +1,41 @@
-/**
- * Below are the colors that are used in the app. The colors are defined in the light and dark mode.
- * There are many other ways to style your app. For example, [Nativewind](https://www.nativewind.dev/), [Tamagui](https://tamagui.dev/), [unistyles](https://reactnativeunistyles.vercel.app), etc.
- */
-
 import { Platform } from 'react-native';
 
-const tintColorLight = '#0a7ea4';
-const tintColorDark = '#fff';
-
-export const Colors = {
-  light: {
-    text: '#11181C',
-    background: '#fff',
-    tint: tintColorLight,
-    icon: '#687076',
-    tabIconDefault: '#687076',
-    tabIconSelected: tintColorLight,
-  },
-  dark: {
-    text: '#ECEDEE',
-    background: '#151718',
-    tint: tintColorDark,
-    icon: '#9BA1A6',
-    tabIconDefault: '#9BA1A6',
-    tabIconSelected: tintColorDark,
-  },
+/**
+ * ScanMark palette: graphite neutrals (a paper register), one ink-blue accent,
+ * green/red only for present/absent. Use these instead of raw hex values.
+ */
+export const C = {
+  bg: '#fafafa',
+  card: '#ffffff',
+  raised: '#f4f4f5',
+  border: '#e8e8e8', // hairline, ~8% of text on white
+  faint: '#d4d4d4', // empty register cells, disabled
+  text: '#171717',
+  text2: '#525252',
+  muted: '#737373',
+  accent: '#2563eb', // 5.2:1 on white
+  accentSoft: '#eef3fe',
+  onAccent: '#ffffff',
+  present: '#16a34a',
+  presentSoft: '#eefaf2',
+  absent: '#dc2626',
+  absentSoft: '#fdf1f1',
+  warn: '#b45309',
+  warnSoft: '#fdf6ec',
+  camera: '#0f0f10', // camera screens stay dark
+  scrim: 'rgba(15,15,16,0.45)',
 };
 
-export const Fonts = Platform.select({
-  ios: {
-    /** iOS `UIFontDescriptorSystemDesignDefault` */
-    sans: 'system-ui',
-    /** iOS `UIFontDescriptorSystemDesignSerif` */
-    serif: 'ui-serif',
-    /** iOS `UIFontDescriptorSystemDesignRounded` */
-    rounded: 'ui-rounded',
-    /** iOS `UIFontDescriptorSystemDesignMonospaced` */
-    mono: 'ui-monospace',
-  },
-  default: {
-    sans: 'normal',
-    serif: 'serif',
-    rounded: 'normal',
-    mono: 'monospace',
-  },
-  web: {
-    sans: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
-    serif: "Georgia, 'Times New Roman', serif",
-    rounded: "'SF Pro Rounded', 'Hiragino Maru Gothic ProN', Meiryo, 'MS PGothic', sans-serif",
-    mono: "SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
-  },
-});
+/** Roll numbers, counts and dates line up in columns. */
+export const tabular = { fontVariant: ['tabular-nums' as const] };
+export const mono = Platform.select({ ios: 'Menlo', default: 'monospace' });
+
+/** Type scale: a few sizes, weights 400/500/600 only. */
+export const T = {
+  title: { fontSize: 24, fontWeight: '500' as const, color: C.text },
+  heading: { fontSize: 18, fontWeight: '500' as const, color: C.text },
+  section: { fontSize: 16, fontWeight: '500' as const, color: C.text },
+  body: { fontSize: 16, color: C.text },
+  secondary: { fontSize: 14, color: C.text2 },
+  meta: { fontSize: 13, color: C.muted },
+};
