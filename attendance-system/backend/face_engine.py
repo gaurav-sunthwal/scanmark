@@ -17,10 +17,15 @@ MODELS = {
 }
 MODEL_DIR = os.getenv("FACE_MODEL_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_models"))
 MATCH_THRESHOLD = float(os.getenv("FACE_MATCH_THRESHOLD", "0.363"))  # OpenCV's published SFace cosine threshold
-# Group shots: 10-15 faces in one frame are often only ~80-150px each, so keep resolution high
-# and accept lower-confidence detections (0.8 missed ~100px faces in testing).
+# Embeddings are cut from the photo at up to MAX_SIDE, so small faces in group shots keep their detail.
+# Detection searches a copy of about DETECT_PIXELS (enough to keep ~40px faces findable), and YuNet runs on
+# tiles of at most TILE_PIXELS: its memory is ~200MB + ~70MB per megapixel of input, so a whole 2560px photo
+# peaked at 1.1GB, past the server's 512MB. Tiling bounds memory regardless of photo size or rotation.
+# On a bigger instance, raise FACE_TILE_PIXELS (fewer tiles, faster).
 MAX_SIDE = 2560
-DETECT_THRESHOLD = float(os.getenv("FACE_DETECT_THRESHOLD", "0.6"))
+DETECT_PIXELS = int(os.getenv("FACE_DETECT_PIXELS", "2800000"))
+TILE_PIXELS = int(os.getenv("FACE_TILE_PIXELS", "1200000"))
+DETECT_THRESHOLD = float(os.getenv("FACE_DETECT_THRESHOLD", "0.6"))  # 0.8 missed ~100px faces in testing
 
 _lock = threading.Lock()  # OpenCV DNN nets are not safe for concurrent use
 _det = None
@@ -55,38 +60,82 @@ def load_models():
 ROTATIONS = (0, 90, 180, 270, 45, 135, 225, 315)
 
 
-def _rotate(img: np.ndarray, angle: int):
-    """Rotate counter-clockwise on an enlarged canvas (nothing cropped). Returns (image, 2x3 matrix original->rotated)."""
-    h, w = img.shape[:2]
+def _rot_matrix(h: int, w: int, angle: int):
+    """2x3 matrix rotating counter-clockwise onto an enlarged canvas (nothing cropped), and that canvas size."""
     m = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
     cos, sin = abs(m[0, 0]), abs(m[0, 1])
     nw, nh = int(h * sin + w * cos), int(h * cos + w * sin)
     m[0, 2] += nw / 2 - w / 2
     m[1, 2] += nh / 2 - h / 2
-    return cv2.warpAffine(img, m, (nw, nh), borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0)), m
+    return m, (nw, nh)
 
 
-def _detect_any_angle(img: np.ndarray):
-    """Every face at any rotation, once each: [(rotated_image, yunet_row)] keeping the most confident view."""
-    found = []  # (score, size, center in original image, rotated image, row)
+def _rotate(img: np.ndarray, angle: int):
+    """Returns (rotated image, 2x3 matrix original->rotated)."""
+    if angle == 0:
+        return img, cv2.getRotationMatrix2D((0, 0), 0, 1.0)
+    m, size = _rot_matrix(*img.shape[:2], angle)
+    return cv2.warpAffine(img, m, size, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0)), m
+
+
+def _detect(img: np.ndarray) -> np.ndarray:
+    _det.setInputSize((img.shape[1], img.shape[0]))
+    _, faces = _det.detect(img)
+    return np.zeros((0, 15), np.float32) if faces is None else faces
+
+
+def _detect_tiled(img: np.ndarray) -> np.ndarray:
+    """YuNet rows for `img`, never running the detector on more than TILE_PIXELS at once.
+    Overlapping full-resolution tiles find small faces; one pass over a shrunk whole image finds faces
+    too big for a tile. Duplicates between them are removed later with the other rotations'."""
+    h, w = img.shape[:2]
+    if h * w <= TILE_PIXELS:
+        return _detect(img)
+    c = (TILE_PIXELS / (h * w)) ** 0.5
+    coarse = _detect(cv2.resize(img, (max(1, round(w * c)), max(1, round(h * c))), interpolation=cv2.INTER_AREA))
+    coarse[:, :14] /= c
+    rows = [coarse]
+    side = int(TILE_PIXELS ** 0.5)
+    overlap = side // 4  # > the largest face the coarse pass can miss (it sees faces down to ~40px)
+    step = side - overlap
+    for y in range(0, max(1, h - overlap), step):
+        for x in range(0, max(1, w - overlap), step):
+            tile = img[y:y + side, x:x + side]
+            if tile.max() < 16:  # the black corners a rotated canvas adds
+                continue
+            f = _detect(tile)
+            f[:, [0, 4, 6, 8, 10, 12]] += x  # box corner + landmark x; columns 2/3 are box w/h
+            f[:, [1, 5, 7, 9, 11, 13]] += y
+            rows.append(f)
+    return np.concatenate(rows)
+
+
+def _detect_any_angle(img: np.ndarray) -> List[np.ndarray]:
+    """Every face at any rotation, once each, as YuNet rows mapped back to `img`'s own (unrotated)
+    coordinates, largest first. Only the 5 landmarks are used downstream: alignCrop turns each face
+    upright from them, so the full-size photo itself never has to be rotated."""
+    h, w = img.shape[:2]
+    k = min(1.0, (DETECT_PIXELS / (h * w)) ** 0.5)
+    small = img if k == 1.0 else cv2.resize(img, (round(w * k), round(h * k)), interpolation=cv2.INTER_AREA)
+    found = []  # (score, size, landmark center, row)
     for angle in ROTATIONS:
-        rot, m = (img, None) if angle == 0 else _rotate(img, angle)
-        _det.setInputSize((rot.shape[1], rot.shape[0]))
-        _, faces = _det.detect(rot)
-        if faces is None:
-            continue
-        inv = None if m is None else cv2.invertAffineTransform(m)
+        rot, m = _rotate(small, angle)
+        faces = _detect_tiled(rot)
+        del rot
+        inv = cv2.invertAffineTransform(m)
         for f in faces:
-            cx, cy = f[0] + f[2] / 2, f[1] + f[3] / 2
-            if inv is not None:
-                cx, cy = inv @ np.array([cx, cy, 1.0])
-            found.append((float(f[14]), float(max(f[2], f[3])), (cx, cy), rot, f))
+            row = f.copy()
+            for i in (0, 2, 3, 4, 5, 6):  # (x, y) pairs: box corner + 5 landmarks; pair 1 is box w/h
+                row[2 * i:2 * i + 2] = (inv @ np.array([f[2 * i], f[2 * i + 1], 1.0])) / k
+            row[2:4] = f[2:4] / k
+            center = row[4:14].reshape(5, 2).mean(axis=0)  # landmarks rotate correctly; the box corner doesn't
+            found.append((float(f[14]), float(max(f[2], f[3])) / k, center, row))
     # Same face seen in neighbouring rotations: keep the most confident (most upright) detection.
     kept = []
-    for score, size, (cx, cy), rot, f in sorted(found, key=lambda x: x[0], reverse=True):
-        if all(np.hypot(cx - kx, cy - ky) > 0.5 * max(size, ks) for _, ks, (kx, ky), _, _ in kept):
-            kept.append((score, size, (cx, cy), rot, f))
-    return [(rot, f) for _, _, _, rot, f in sorted(kept, key=lambda x: x[1], reverse=True)]
+    for score, size, c, row in sorted(found, key=lambda x: x[0], reverse=True):
+        if all(np.hypot(*(c - kc)) > 0.5 * max(size, ks) for _, ks, kc, _ in kept):
+            kept.append((score, size, c, row))
+    return [row for _, _, _, row in sorted(kept, key=lambda x: x[1], reverse=True)]
 
 
 def embed_faces(image_bytes: bytes) -> List[np.ndarray]:
@@ -102,8 +151,8 @@ def embed_faces(image_bytes: bytes) -> List[np.ndarray]:
     load_models()
     with _lock:
         out = []
-        for rot, f in _detect_any_angle(img):
-            crop = _rec.alignCrop(rot, f)  # aligned upright using the eye/nose landmarks
+        for f in _detect_any_angle(img):
+            crop = _rec.alignCrop(img, f)  # similarity transform from the landmarks: upright, any input angle
             # Average with the mirrored crop: selfies are often saved flipped, and the
             # mirror-invariant descriptor is also more stable for off-angle faces.
             feat = _rec.feature(crop).flatten() + _rec.feature(cv2.flip(crop, 1)).flatten()
