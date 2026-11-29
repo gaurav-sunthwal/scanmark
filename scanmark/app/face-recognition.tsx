@@ -1,387 +1,123 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, ActivityIndicator, Dimensions, Animated } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, StyleSheet, Text, View } from 'react-native';
+import Animated, { FadeInDown, FadeOut } from 'react-native-reanimated';
+
+import CameraCapture from '@/components/Camera';
+import IdCard from '@/components/IdCard';
+import { Button, errorMessage, RollNo, Tick } from '@/components/ui';
+import { C, T, tabular } from '@/constants/theme';
+import { api } from '@/utils/api';
+import { dayStats, mark, refreshDay, refreshStudents, today, useMarks, useSelectedClass, useStudents } from '@/utils/store';
 import { Student } from '@/utils/types';
-import CustomCamera from '@/components/Camera';
-import { faceApi, classesApi, attendanceApi, studentsApi } from '@/utils/api';
-import { Ionicons } from '@expo/vector-icons';
-import { useRouter, useLocalSearchParams } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { BlurView } from 'expo-blur';
-import { StatusBar } from 'expo-status-bar';
-import { LinearGradient } from 'expo-linear-gradient';
 
-const { width, height } = Dimensions.get('window');
+type Found = { student: Student; already: boolean };
 
+/** Photograph one or several students; everyone whose saved face is found is marked present. */
 export default function FaceRecognitionScreen() {
-  const router = useRouter();
-  const params = useLocalSearchParams();
-  const classId = params.classId as string;
-  const className = (params.className as string) || 'Select Class';
-  const [loading, setLoading] = useState(false);
-  const [recognizedStudent, setRecognizedStudent] = useState<any>(null);
-  
-  // Animation values
-  const panelTranslateY = useRef(new Animated.Value(height)).current;
-  const scanAnim = useRef(new Animated.Value(0)).current;
+  const cls = useSelectedClass();
+  const classId = cls?.id;
+  const students = useStudents(classId);
+  const marks = useMarks(classId);
+  const stats = useMemo(() => dayStats(students, marks), [students, marks]);
+  const enrolled = useMemo(() => students.filter(s => s.isFaceEnrolled).length, [students]);
+  const [busy, setBusy] = useState(false);
+  const [last, setLast] = useState<{ found: Found[]; unknown: number; at: number } | null>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => {
-    if (recognizedStudent) {
-      showPanel();
-    } else {
-      hidePanel();
-    }
-  }, [recognizedStudent]);
+    if (!classId) return;
+    refreshStudents(classId).catch(() => {});
+    refreshDay(classId).catch(() => {});
+  }, [classId]);
+  useEffect(() => () => clearTimeout(hideTimer.current), []);
 
-  const showPanel = () => {
-    Animated.spring(panelTranslateY, {
-      toValue: 0,
-      useNativeDriver: true,
-      tension: 50,
-      friction: 10
-    }).start();
-  };
-
-  const hidePanel = () => {
-    Animated.timing(panelTranslateY, {
-      toValue: height,
-      duration: 300,
-      useNativeDriver: true
-    }).start();
-  };
-
-  const startScanAnim = () => {
-    scanAnim.setValue(0);
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(scanAnim, {
-          toValue: 1,
-          duration: 1500,
-          useNativeDriver: true
-        }),
-        Animated.timing(scanAnim, {
-          toValue: 0,
-          duration: 1500,
-          useNativeDriver: true
-        })
-      ])
-    ).start();
-  };
-
-  const handleCapture = async (base64: string) => {
-    setLoading(true);
-    startScanAnim();
-    setRecognizedStudent(null);
-
-    const date = new Date().toISOString().split('T')[0];
-
+  const recognize = async (base64: string) => {
+    if (!classId) return;
+    setBusy(true);
     try {
-      const result = await faceApi.recognize(base64, className, date);
-      
-      // Find the matching student in the PostgreSQL DB to get their correct database ID
-      let matchedStudent: Student | undefined = undefined;
-      
-      if (classId) {
-        // First check in the current class roster
-        const classStudents = await studentsApi.getAll(classId);
-        matchedStudent = classStudents.find(
-          s => s.rollNumber === result.prn || s.id === result.studentId
-        );
-        
-        // If not found in current class, search globally across all classes
-        if (!matchedStudent) {
-          console.log(`[FACE-REC] Student ${result.name} not found in class ${classId}. Searching globally...`);
-          const allStudents = await studentsApi.getAll(undefined, true);
-          matchedStudent = allStudents.find(
-            s => s.rollNumber === result.prn || s.id === result.studentId
-          );
-        }
-      }
+      // Same matcher as Group photo: 1 face or 15, everyone recognized is marked.
+      const r = await api.recognizeGroup(base64, classId);
+      const byId = new Map(students.map(s => [s.id, s]));
+      const found: Found[] = r.recognized
+        .map(x => byId.get(String(x.studentId)))
+        .filter((s): s is Student => !!s)
+        .map(student => ({ student, already: marks[student.id]?.status === 'present' }));
 
-      if (!matchedStudent) {
-        throw new Error(`Student "${result.name}" is not registered in the database!`);
+      if (!found.length) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+        Alert.alert(
+          'No match',
+          r.unrecognized_count
+            ? `Found ${r.unrecognized_count} face${r.unrecognized_count === 1 ? '' : 's'}, but none match a saved face in ${cls?.name}. Save their faces from the Students screen, or try better light.`
+            : 'No face found in the photo. Move closer and make sure faces are well lit.',
+        );
+        return;
       }
-      
-      // Set the recognized student to show in the UI card using mapped database details
-      const finalStudent = {
-        ...result,
-        studentId: matchedStudent.id,
-        name: matchedStudent.name,
-        prn: matchedStudent.rollNumber
-      };
-      
-      setRecognizedStudent(finalStudent);
-      
-      // Sync with Next.js database using the correct PostgreSQL student ID
-      if (classId) {
-        try {
-          await attendanceApi.mark(matchedStudent.id, date, 'present', classId);
-        } catch (syncError) {
-          console.error('Failed to sync face recognition attendance to main DB:', syncError);
-          alert('Face recognized but failed to mark attendance in database.');
-        }
-      }
-    } catch (error: any) {
-      console.error('Recognition error:', error.message);
-      
-      if (error.message === 'Student not recognized') {
-        alert('Face not registered. Please enroll this student first!');
-      } else {
-        alert(error.message || 'Recognition failed');
-      }
+      mark(classId, today(), found.filter(f => !f.already).map(f => f.student.id), 'present');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setLast({ found, unknown: r.unrecognized_count, at: Date.now() });
+      clearTimeout(hideTimer.current);
+      hideTimer.current = setTimeout(() => setLast(null), found.length > 1 ? 8000 : 5000);
+    } catch (e) {
+      Alert.alert('Recognition failed', errorMessage(e));
     } finally {
-      setLoading(false);
-      scanAnim.stopAnimation();
+      setBusy(false);
     }
   };
+
+  if (cls && enrolled === 0 && students.length > 0) {
+    return (
+      <View style={s.empty}>
+        <Text style={s.emptyTitle}>No faces saved yet</Text>
+        <Text style={s.emptyBody}>Save a photo for each student first. Open Students and tap the camera next to a name.</Text>
+        <Button title="Open students" onPress={() => router.replace('/students')} />
+        <Button variant="ghost" title="Back" onPress={() => router.back()} />
+      </View>
+    );
+  }
 
   return (
-    <View style={styles.container}>
-      <StatusBar style="light" />
-      
-      {/* Background Camera */}
-      <View style={styles.cameraContainer}>
-        <CustomCamera 
-          onCapture={handleCapture} 
-          onClose={() => router.back()}
-          hideControls={loading}
-        />
-      </View>
-
-      {/* Top Header Overlay */}
-      <SafeAreaView style={styles.headerOverlay}>
-        <BlurView intensity={30} style={styles.headerBlur}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-            <Ionicons name="close" size={28} color="#fff" />
-          </TouchableOpacity>
-          <View style={styles.headerInfo}>
-            <Text style={styles.headerTitle}>Individual Face Check</Text>
-            <Text style={styles.headerSubtitle}>{className}</Text>
-          </View>
-          <View style={{ width: 44 }} />
-        </BlurView>
-      </SafeAreaView>
-
-      {/* Scanning Indicator */}
-      {loading && (
-        <View style={styles.loadingOverlay}>
-          <Animated.View style={[
-            styles.scanLine,
-            {
-              transform: [{
-                translateY: scanAnim.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: [0, height * 0.4]
-                })
-              }]
-            }
-          ]}>
-            <LinearGradient
-              colors={['transparent', 'rgba(139, 92, 246, 0.5)', 'transparent']}
-              style={styles.scanLineGradient}
-            />
-          </Animated.View>
-          <View style={styles.loadingBox}>
-            <ActivityIndicator size="large" color="#fff" />
-            <Text style={styles.loadingText}>Recognizing...</Text>
-          </View>
-        </View>
+    <CameraCapture
+      title={cls ? `Face · ${cls.name}` : 'Face'}
+      hint="One person or a group, faces clearly visible"
+      multiFace
+      busy={busy}
+      busyLabel="Matching faces"
+      onCapture={recognize}
+      onClose={() => router.back()}
+    >
+      {!last ? (
+        <Text style={s.count}>{stats.present} of {stats.total} present · {enrolled} faces saved</Text>
+      ) : last.found.length === 1 ? (
+        <IdCard key={last.at} student={last.found[0].student} label={last.found[0].already ? 'Already' : 'Present'} muted={last.found[0].already} />
+      ) : (
+        <Animated.View key={last.at} entering={FadeInDown.duration(200)} exiting={FadeOut.duration(150)} style={s.result}>
+          <Text style={[T.heading, tabular]}>
+            {last.found.length} recognized{last.unknown ? ` · ${last.unknown} unknown` : ''}
+          </Text>
+          {last.found.slice(0, 6).map(f => (
+            <View key={f.student.id} style={s.row}>
+              <RollNo>{f.student.rollNumber}</RollNo>
+              <Text style={[T.body, s.flex]} numberOfLines={1}>{f.student.name}</Text>
+              {f.already && <Text style={T.meta}>Already</Text>}
+              <Tick status="present" />
+            </View>
+          ))}
+          {last.found.length > 6 && <Text style={T.meta}>and {last.found.length - 6} more</Text>}
+        </Animated.View>
       )}
-
-      {/* Result Panel */}
-      <Animated.View style={[
-        styles.resultsPanel,
-        { transform: [{ translateY: panelTranslateY }] }
-      ]}>
-        <BlurView intensity={90} tint="light" style={styles.panelBlur}>
-          <View style={styles.panelHandle} />
-          
-          <View style={styles.panelContent}>
-            <View style={styles.successBadge}>
-              <Ionicons name="checkmark-done" size={32} color="#10b981" />
-            </View>
-            
-            <Text style={styles.studentName}>{recognizedStudent?.name}</Text>
-            <Text style={styles.studentDetails}>
-              Roll No: {recognizedStudent?.prn}
-            </Text>
-            
-            <View style={styles.statusPill}>
-              <Ionicons name="shield-checkmark" size={16} color="#059669" />
-              <Text style={styles.statusPillText}>ATTENDANCE MARKED</Text>
-            </View>
-
-            <TouchableOpacity 
-              style={styles.nextBtn}
-              onPress={() => setRecognizedStudent(null)}
-            >
-              <LinearGradient
-                colors={['#8b5cf6', '#7c3aed']}
-                style={styles.nextGradient}
-              >
-                <Text style={styles.nextBtnText}>Scan Next Student</Text>
-                <Ionicons name="arrow-forward" size={20} color="#fff" />
-              </LinearGradient>
-            </TouchableOpacity>
-          </View>
-        </BlurView>
-      </Animated.View>
-    </View>
+    </CameraCapture>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#000' },
-  cameraContainer: { flex: 1 },
-  
-  headerOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    zIndex: 10,
-  },
-  headerBlur: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    marginHorizontal: 16,
-    marginTop: 8,
-    borderRadius: 24,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.1)',
-  },
-  backBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerInfo: {
-    alignItems: 'center',
-  },
-  headerTitle: { color: '#fff', fontSize: 18, fontWeight: '800' },
-  headerSubtitle: { color: 'rgba(255, 255, 255, 0.7)', fontSize: 12, fontWeight: '600' },
-
-  loadingOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0, 0, 0, 0.3)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 5,
-  },
-  scanLine: {
-    position: 'absolute',
-    top: height * 0.3,
-    left: 0,
-    right: 0,
-    height: 80,
-    zIndex: 6,
-  },
-  scanLineGradient: {
-    flex: 1,
-  },
-  loadingBox: {
-    padding: 24,
-    alignItems: 'center',
-    gap: 12,
-  },
-  loadingText: {
-    color: '#fff',
-    fontSize: 18,
-    fontWeight: '800',
-    letterSpacing: 1,
-  },
-
-  resultsPanel: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: height * 0.4,
-    zIndex: 20,
-  },
-  panelBlur: {
-    flex: 1,
-    borderTopLeftRadius: 40,
-    borderTopRightRadius: 40,
-    overflow: 'hidden',
-    paddingTop: 12,
-  },
-  panelHandle: {
-    width: 40,
-    height: 5,
-    backgroundColor: 'rgba(0, 0, 0, 0.1)',
-    borderRadius: 3,
-    alignSelf: 'center',
-    marginBottom: 24,
-  },
-  panelContent: {
-    alignItems: 'center',
-    paddingHorizontal: 24,
-  },
-  successBadge: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: '#ecfdf5',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-  },
-  studentName: {
-    fontSize: 24,
-    fontWeight: '800',
-    color: '#1e293b',
-    textAlign: 'center',
-  },
-  studentDetails: {
-    fontSize: 16,
-    color: '#64748b',
-    fontWeight: '600',
-    marginTop: 4,
-  },
-  statusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#dcfce7',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 12,
-    gap: 6,
-    marginTop: 20,
-  },
-  statusPillText: {
-    color: '#059669',
-    fontSize: 13,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-
-  nextBtn: {
-    marginTop: 30,
-    width: '100%',
-    borderRadius: 20,
-    overflow: 'hidden',
-    elevation: 4,
-    shadowColor: '#8b5cf6',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-  },
-  nextGradient: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 18,
-    gap: 12,
-  },
-  nextBtnText: {
-    color: '#fff',
-    fontSize: 18,
-    fontWeight: '800',
-  },
+const s = StyleSheet.create({
+  flex: { flex: 1 },
+  count: { color: '#fff', fontSize: 14, textAlign: 'center', ...tabular },
+  result: { backgroundColor: C.card, borderRadius: 16, padding: 16, gap: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 32 },
+  empty: { flex: 1, backgroundColor: C.camera, justifyContent: 'center', padding: 24, gap: 12 },
+  emptyTitle: { color: '#fff', fontSize: 20, fontWeight: '500', textAlign: 'center' },
+  emptyBody: { color: 'rgba(255,255,255,0.7)', fontSize: 15, textAlign: 'center', lineHeight: 22, marginBottom: 8 },
 });

@@ -2,12 +2,11 @@
   "expo": {
     "name": "scanandadd",
     "slug": "scanandadd",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/logo/logo.png",
     "scheme": "scanandadd",
-    "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
+    "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true
     },
@@ -16,11 +15,8 @@
         "backgroundColor": "#ffffff",
         "foregroundImage": "./assets/logo/logo.png"
       },
-      "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
       "permissions": [
-        "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO",
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO"
       ],

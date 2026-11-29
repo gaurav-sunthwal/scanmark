@@ -1,41 +1,27 @@
 services:
-  # 1. FastAPI Backend (Face AI)
+  # Single backend: auth, classes, students, attendance + face recognition
   - type: web
-    name: scanmark-face-api
+    name: scanmark-api
     env: python
     plan: free
+    region: ohio
     rootDir: attendance-system/backend
-    buildCommand: pip install -r requirements.txt
+    # Download the face models at build time so cold starts don't fetch them.
+    buildCommand: pip install -r requirements.txt && python -c "import face_engine; face_engine.load_models()"
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
     envVars:
-      - key: AWS_REGION
-        sync: false
-      - key: AWS_ACCESS_KEY_ID
-        sync: false
-      - key: AWS_SECRET_ACCESS_KEY
-        sync: false
-      - key: DYNAMODB_STUDENTS_TABLE
-        sync: false
-      - key: DYNAMODB_ATTENDANCE_TABLE
-        sync: false
-      - key: S3_BUCKET_NAME
-        sync: false
-
-  # 2. Next.js App API
-  - type: web
-    name: scanmark-dashboard
-    env: node
-    plan: starter
-    rootDir: attendance-app
-    buildCommand: npm install && npm run build
-    startCommand: npm run start
-    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
       - key: DATABASE_URL
         sync: false
       - key: JWT_SECRET
-        generateValue: true
-      - key: NEXT_PUBLIC_API_URL
-        fromService:
-          name: scanmark-dashboard
-          type: web
-          property: url
+        sync: false # copy the old Next.js value so existing logins keep working
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        sync: false

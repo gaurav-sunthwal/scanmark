@@ -1,7 +1,10 @@
 fastapi
 uvicorn
 python-multipart
-boto3
-pillow
 python-dotenv
-pydantic
+psycopg[binary,pool]
+PyJWT
+bcrypt
+boto3
+numpy
+opencv-python-headless
