@@ -17,15 +17,19 @@ import {
   Text,
   TextInput,
   TextInputProps,
+  useWindowDimensions,
   View,
   ViewStyle,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { C, mono, T, tabular } from '@/constants/theme';
+import { C, COLUMN, COLUMN_WIDE, mono, T, tabular, WIDE } from '@/constants/theme';
 import { Status } from '@/utils/types';
 
 export type IconName = ComponentProps<typeof Ionicons>['name'];
+
+/** True on desktop-sized web windows (and tablets in landscape). */
+export const useWide = () => useWindowDimensions().width >= WIDE;
 
 export const errorMessage = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong');
 
@@ -69,14 +73,18 @@ interface ScreenProps {
   refreshing?: boolean;
   onRefresh?: () => void;
   footer?: ReactNode;
+  /** Wider centered column on desktop (home dashboard). */
+  wide?: boolean;
 }
 
 /** Page shell: safe area, a 56px header with back button and title, scrollable body, optional pinned footer. */
-export function Screen({ title, subtitle, back = true, right, children, scroll = true, refreshing, onRefresh, footer }: ScreenProps) {
+export function Screen({ title, subtitle, back = true, right, children, scroll = true, refreshing, onRefresh, footer, wide }: ScreenProps) {
+  // Phones: full width. Desktop: everything (header, body, footer) sits in one centered column.
+  const column = { width: '100%' as const, maxWidth: wide ? COLUMN_WIDE : COLUMN, alignSelf: 'center' as const };
   return (
     <SafeAreaView style={s.screen} edges={['top', 'left', 'right']}>
       {(title || back || right) && (
-        <View style={s.header}>
+        <View style={[s.header, column]}>
           {back && <IconButton icon="arrow-back" label="Back" onPress={() => router.back()} />}
           <View style={s.headerText}>
             {!!title && <Text style={T.heading} numberOfLines={1}>{title}</Text>}
@@ -87,16 +95,16 @@ export function Screen({ title, subtitle, back = true, right, children, scroll =
       )}
       {scroll ? (
         <ScrollView
-          contentContainerStyle={s.body}
+          contentContainerStyle={[s.body, column]}
           keyboardShouldPersistTaps="handled"
           refreshControl={onRefresh ? <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} /> : undefined}
         >
           {children}
         </ScrollView>
       ) : (
-        <View style={s.fill}>{children}</View>
+        <View style={[s.fill, column]}>{children}</View>
       )}
-      {footer && <SafeAreaView edges={['bottom']} style={s.footer}>{footer}</SafeAreaView>}
+      {footer && <SafeAreaView edges={['bottom']} style={[s.footer, column]}>{footer}</SafeAreaView>}
     </SafeAreaView>
   );
 }
@@ -208,12 +216,13 @@ export function Field({ label, ...props }: TextInputProps & { label: string; ref
 /** Bottom sheet that stays above the keyboard. */
 export function Sheet({ visible, onClose, title, children }: { visible: boolean; onClose: () => void; title: string; children: ReactNode }) {
   const insets = useSafeAreaInsets();
+  const wide = useWide(); // desktop: a centered dialog instead of a bottom sheet
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
-      <KeyboardAvoidingView style={s.sheetWrap} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+    <Modal visible={visible} transparent animationType={wide ? 'fade' : 'slide'} onRequestClose={onClose} statusBarTranslucent>
+      <KeyboardAvoidingView style={[s.sheetWrap, wide && s.dialogWrap]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
-        <View style={[s.sheet, { paddingBottom: Math.max(insets.bottom, 16) + 8 }]}>
-          <View style={s.sheetHandle} />
+        <View style={[s.sheet, wide ? s.dialog : { paddingBottom: Math.max(insets.bottom, 16) + 8 }]}>
+          {!wide && <View style={s.sheetHandle} />}
           <View style={s.sheetHeader}>
             <Text style={T.heading}>{title}</Text>
             <IconButton icon="close" label="Close" onPress={onClose} />
@@ -320,6 +329,8 @@ const s = StyleSheet.create({
 
   sheetWrap: { flex: 1, justifyContent: 'flex-end', backgroundColor: C.scrim },
   sheet: { backgroundColor: C.card, borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingHorizontal: 20, gap: 16 },
+  dialogWrap: { justifyContent: 'center', alignItems: 'center', padding: 24 },
+  dialog: { width: '100%', maxWidth: 480, borderRadius: 20, paddingTop: 12, paddingBottom: 24 },
   sheetHandle: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: C.faint, marginTop: 8 },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
 

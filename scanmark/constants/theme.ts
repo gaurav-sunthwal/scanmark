@@ -26,6 +26,11 @@ export const C = {
   scrim: 'rgba(15,15,16,0.45)',
 };
 
+/** Desktop web: past this width screens use a centered column instead of stretching edge to edge. */
+export const WIDE = 900;
+export const COLUMN = 760; // regular screens
+export const COLUMN_WIDE = 1120; // home dashboard (two columns)
+
 /** Roll numbers, counts and dates line up in columns. */
 export const tabular = { fontVariant: ['tabular-nums' as const] };
 export const mono = Platform.select({ ios: 'Menlo', default: 'monospace' });

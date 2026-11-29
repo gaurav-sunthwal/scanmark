@@ -121,17 +121,19 @@ export default function CameraCapture({ title, hint, facing: initialFacing = 'ba
         {children && <View style={s.result}>{children}</View>}
 
         <View style={[s.bottomBar, { paddingBottom: insets.bottom + 24 }]}>
-          <IconButton icon="images-outline" label="Choose from library" tone="dark" disabled={working} onPress={pick} />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Take photo"
-            disabled={working || !ready}
-            onPress={shoot}
-            style={({ pressed }) => [s.shutter, pressed && { transform: [{ scale: 0.94 }] }]}
-          >
-            {working ? <ActivityIndicator color="#fff" /> : <View style={[s.shutterInner, !ready && { opacity: 0.4 }]} />}
-          </Pressable>
-          <View style={s.spacer} />
+          <View style={s.controls}>
+            <IconButton icon="images-outline" label="Choose from library" tone="dark" disabled={working} onPress={pick} />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Take photo"
+              disabled={working || !ready}
+              onPress={shoot}
+              style={({ pressed }) => [s.shutter, pressed && { transform: [{ scale: 0.94 }] }]}
+            >
+              {working ? <ActivityIndicator color="#fff" /> : <View style={[s.shutterInner, !ready && { opacity: 0.4 }]} />}
+            </Pressable>
+            <View style={s.spacer} />
+          </View>
         </View>
       </View>
     </View>
@@ -147,10 +149,12 @@ const s = StyleSheet.create({
   guideFace: { width: 240, height: 300, borderRadius: 120, borderWidth: 2, borderColor: 'rgba(255,255,255,0.7)' },
   hint: { color: '#fff', fontSize: 14, backgroundColor: 'rgba(0,0,0,0.45)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, overflow: 'hidden' },
   bottomBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 32, paddingTop: 20, backgroundColor: 'rgba(0,0,0,0.35)' },
+  // On desktop the controls keep phone proportions instead of spreading to the window edges.
+  controls: { width: '100%', maxWidth: 520, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   shutter: { width: 76, height: 76, borderRadius: 38, borderWidth: 4, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   shutterInner: { width: 60, height: 60, borderRadius: 30, backgroundColor: '#fff' },
   spacer: { width: 40 },
-  result: { paddingHorizontal: 16, paddingBottom: 12 },
+  result: { paddingHorizontal: 16, paddingBottom: 12, width: '100%', maxWidth: 520, alignSelf: 'center' },
   permission: { paddingHorizontal: 24, justifyContent: 'space-between' },
   permissionBody: { alignItems: 'center', gap: 12 },
   permissionTitle: { color: '#fff', fontSize: 20, fontWeight: '500' },

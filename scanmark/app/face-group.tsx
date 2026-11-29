@@ -99,11 +99,11 @@ const s = StyleSheet.create({
   flex: { flex: 1 },
   count: { color: '#fff', fontSize: 14, textAlign: 'center', ...tabular },
   sheet: { flex: 1, backgroundColor: C.bg },
-  body: { padding: 20, gap: 16 },
+  body: { padding: 20, gap: 16, width: '100%', maxWidth: 640, alignSelf: 'center' },
   head: { gap: 4, paddingTop: 12 },
   figure: { fontSize: 44, fontWeight: '500', color: C.text, ...tabular },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, height: 56, paddingHorizontal: 16 },
   divider: { borderTopWidth: 1, borderTopColor: C.border },
   none: { padding: 16 },
-  footer: { flexDirection: 'row', gap: 12, paddingHorizontal: 20, paddingTop: 12 },
+  footer: { flexDirection: 'row', gap: 12, paddingHorizontal: 20, paddingTop: 12, width: '100%', maxWidth: 640, alignSelf: 'center' },
 });

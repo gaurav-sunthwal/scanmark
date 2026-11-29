@@ -31,7 +31,7 @@ export default function AuthLayout({ title, subtitle, children, footer }: {
 
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
-  content: { flexGrow: 1, padding: 24, paddingTop: 48, gap: 32 },
+  content: { flexGrow: 1, padding: 24, paddingTop: 48, gap: 32, width: '100%', maxWidth: 440, alignSelf: 'center' },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   mark: { width: 32, height: 32, borderRadius: 8, backgroundColor: C.accent, alignItems: 'center', justifyContent: 'center' },
   wordmark: { fontSize: 18, fontWeight: '600', color: C.text },

@@ -5,7 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 
 import {
-  Button, Card, confirm, EmptyState, IconButton, IconName, Legend, Row, RollNo, Screen, SectionLabel, Sheet, Tick, useAction,
+  Button, Card, confirm, EmptyState, IconButton, IconName, Legend, Row, RollNo, Screen, SectionLabel, Sheet, Tick, useAction, useWide,
 } from '@/components/ui';
 import { C, T, tabular } from '@/constants/theme';
 import {
@@ -41,6 +41,7 @@ export default function Home() {
   return (
     <Screen
       back={false}
+      wide
       refreshing={refreshing}
       onRefresh={onRefresh}
       right={
@@ -84,18 +85,30 @@ export default function Home() {
 function ClassHome({ classId }: { classId: string }) {
   const students = useStudents(classId);
   const hasStudents = students.length > 0;
-  return (
+  const wide = useWide();
+  const today_ = <RegisterCard classId={classId} />;
+  const actions = (
     <>
-      <RegisterCard classId={classId} />
       <SectionLabel>{hasStudents ? 'Take attendance' : 'Get started'}</SectionLabel>
       {hasStudents ? <Modes /> : <GettingStarted />}
       <Card>
         <Row first icon="people-outline" title="Students" subtitle={`${students.length} in this class`} onPress={() => router.push('/students')} />
         <Row icon="calendar-outline" title="Attendance records" subtitle="By day, with totals" onPress={() => router.push('/attendance')} />
       </Card>
-      {hasStudents && <RecentScans classId={classId} />}
     </>
   );
+  const recent = hasStudents && <RecentScans classId={classId} />;
+
+  // Desktop: today's register and recent scans on the left, ways to take attendance on the right.
+  if (wide) {
+    return (
+      <View style={s.columns}>
+        <View style={s.mainColumn}>{today_}{recent}</View>
+        <View style={s.sideColumn}>{actions}</View>
+      </View>
+    );
+  }
+  return <>{today_}{actions}{recent}</>;
 }
 
 /** Today's register: big present count, one ruled cell per student, session actions. */
@@ -272,6 +285,9 @@ function ClassSwitcher({ visible, onClose }: { visible: boolean; onClose: () => 
 const s = StyleSheet.create({
   flex: { flex: 1 },
   stack: { gap: 12 },
+  columns: { flexDirection: 'row', gap: 24, alignItems: 'flex-start' },
+  mainColumn: { flex: 3, gap: 16 },
+  sideColumn: { flex: 2, gap: 16 },
   centerText: { textAlign: 'center' },
   pressed: { opacity: 0.85, transform: [{ scale: 0.98 }] },
   classPicker: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },

@@ -208,7 +208,7 @@ const s = StyleSheet.create({
   subtitle: { color: 'rgba(255,255,255,0.65)', fontSize: 13 },
 
   middle: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
-  frame: { width: '78%', aspectRatio: 1.6 },
+  frame: { width: '78%', maxWidth: 560, aspectRatio: 1.6 },
   corner: { position: 'absolute', width: CORNER, height: CORNER, borderColor: '#fff' },
   tl: { top: 0, left: 0, borderTopWidth: 3, borderLeftWidth: 3, borderTopLeftRadius: 12 },
   tr: { top: 0, right: 0, borderTopWidth: 3, borderRightWidth: 3, borderTopRightRadius: 12 },
@@ -216,7 +216,10 @@ const s = StyleSheet.create({
   br: { bottom: 0, right: 0, borderBottomWidth: 3, borderRightWidth: 3, borderBottomRightRadius: 12 },
   hint: { color: '#fff', fontSize: 14, backgroundColor: 'rgba(0,0,0,0.45)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, overflow: 'hidden' },
 
-  panel: { backgroundColor: 'rgba(15,15,16,0.88)', paddingTop: 16, paddingHorizontal: 20, gap: 16, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
+  panel: {
+    backgroundColor: 'rgba(15,15,16,0.88)', paddingTop: 16, paddingHorizontal: 20, gap: 16, borderTopLeftRadius: 20, borderTopRightRadius: 20,
+    width: '100%', maxWidth: 560, alignSelf: 'center', // desktop: a phone-width panel, not a strip across the window
+  },
   counts: { gap: 8 },
   countFigure: { color: '#fff', fontSize: 32, fontWeight: '500', ...tabular },
   countOf: { color: 'rgba(255,255,255,0.6)', fontSize: 18 },
