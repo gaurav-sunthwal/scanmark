@@ -38,7 +38,15 @@ export class ApiError extends Error {
 let onUnauthorized: () => void = () => {};
 export const setUnauthorizedHandler = (fn: () => void) => { onUnauthorized = fn; };
 
-async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 20000): Promise<T> {
+// The free Render server sleeps when idle and takes up to ~60s to wake, so plain requests wait 75s
+// and face requests (wake-up + matching on a slow CPU) 120s instead of failing on the first call.
+const TIMEOUT_MS = 75_000;
+const FACE_TIMEOUT_MS = 120_000;
+
+/** Fire-and-forget request so a sleeping server starts waking while the user is still on the first screen. */
+export const wakeServer = () => { fetch(`${API_BASE_URL}/health`).catch(() => {}); };
+
+async function request<T>(path: string, init: RequestInit = {}, timeoutMs = TIMEOUT_MS): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const isForm = init.body instanceof FormData;
@@ -99,7 +107,7 @@ export const api = {
     (await request<{ students: any[] }>('/students/import', json('POST', {
       class_id: Number(classId),
       students: rows.map(r => ({ name: r.name, roll_number: r.rollNumber, barcode: r.barcode })),
-    }), 60000)).students.map(toStudent),
+    }), TIMEOUT_MS)).students.map(toStudent),
 
   attendance: (classId: string, date?: string) =>
     request<ApiRecord[]>(`/attendance?class_id=${classId}${date ? `&date=${date}` : ''}`),
@@ -113,12 +121,12 @@ export const api = {
     const form = new FormData();
     form.append('studentId', studentId);
     form.append('photo_base64', base64);
-    return request<{ success: boolean }>('/enroll', { method: 'POST', body: form }, 60000);
+    return request<{ success: boolean }>('/enroll', { method: 'POST', body: form }, FACE_TIMEOUT_MS);
   },
   removeFace: (studentId: string) => request(`/enroll/${studentId}`, { method: 'DELETE' }),
   recognize: (base64: string, classId: string) =>
-    request<{ studentId: string; name: string; confidence: number }>('/recognize', json('POST', { photo_base64: base64, class_id: Number(classId) }), 60000),
+    request<{ studentId: string; name: string; confidence: number }>('/recognize', json('POST', { photo_base64: base64, class_id: Number(classId) }), FACE_TIMEOUT_MS),
   recognizeGroup: (base64: string, classId: string) =>
     request<{ recognized: { studentId: string; confidence: number }[]; unrecognized_count: number }>(
-      '/recognize-group', json('POST', { photo_base64: base64, class_id: Number(classId) }), 60000),
+      '/recognize-group', json('POST', { photo_base64: base64, class_id: Number(classId) }), FACE_TIMEOUT_MS),
 };

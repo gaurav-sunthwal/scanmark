@@ -7,7 +7,7 @@ import 'react-native-reanimated';
 import '@/utils/web-alert';
 
 import { C } from '@/constants/theme';
-import { loadToken, setUnauthorizedHandler } from '@/utils/api';
+import { loadToken, setUnauthorizedHandler, wakeServer } from '@/utils/api';
 import { flush, signOut, useHydrated, useStore } from '@/utils/store';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -18,6 +18,7 @@ export default function RootLayout() {
   const signedIn = useStore(s => !!s.user);
 
   useEffect(() => {
+    wakeServer();
     loadToken().then(token => {
       if (!token && useStore.getState().user) signOut(); // keychain was wiped but cached data remained
       setTokenLoaded(true);
