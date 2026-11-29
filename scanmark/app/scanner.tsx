@@ -2,7 +2,7 @@ import { BarcodeScanningResult, CameraView, useCameraPermissions } from 'expo-ca
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Linking, StyleSheet, Text, View } from 'react-native';
+import { Linking, Platform, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import IdCard from '@/components/IdCard';
@@ -95,8 +95,8 @@ export default function ScannerScreen() {
         <Text style={s.lightTitle}>Camera access needed</Text>
         <Text style={s.lightBody}>The camera reads the barcode on each student’s ID card.</Text>
         <Button
-          title={permission?.canAskAgain === false ? 'Open settings' : 'Allow camera'}
-          onPress={() => (permission?.canAskAgain === false ? Linking.openSettings() : requestPermission())}
+          title={permission?.canAskAgain === false && Platform.OS !== 'web' ? 'Open settings' : 'Allow camera'}
+          onPress={() => (permission?.canAskAgain === false && Platform.OS !== 'web' ? Linking.openSettings() : requestPermission())}
         />
         <Button variant="ghost" title="Back" onPress={() => router.back()} />
       </View>

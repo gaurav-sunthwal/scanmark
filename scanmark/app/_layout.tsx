@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { Alert, AppState } from 'react-native';
 import 'react-native-reanimated';
+import '@/utils/web-alert';
 
 import { C } from '@/constants/theme';
 import { loadToken, setUnauthorizedHandler } from '@/utils/api';

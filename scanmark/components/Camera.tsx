@@ -3,7 +3,7 @@ import { CameraType, CameraView, useCameraPermissions } from 'expo-camera';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { ReactNode, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button, errorMessage, IconButton } from '@/components/ui';
@@ -84,8 +84,8 @@ export default function CameraCapture({ title, hint, facing: initialFacing = 'ba
           <Text style={s.permissionText}>ScanMark uses the camera to photograph students for face attendance.</Text>
         </View>
         <Button
-          title={permission.canAskAgain ? 'Allow camera' : 'Open settings'}
-          onPress={() => (permission.canAskAgain ? requestPermission() : Linking.openSettings())}
+          title={permission.canAskAgain || Platform.OS === 'web' ? 'Allow camera' : 'Open settings'}
+          onPress={() => (permission.canAskAgain || Platform.OS === 'web' ? requestPermission() : Linking.openSettings())}
         />
       </View>
     );

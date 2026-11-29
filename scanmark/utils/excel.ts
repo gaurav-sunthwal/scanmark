@@ -1,5 +1,6 @@
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
+import { Platform } from 'react-native';
 import * as XLSX from 'xlsx';
 
 import { Mark, Student } from './types';
@@ -14,9 +15,9 @@ const pick = (row: Record<string, unknown>, names: string[]) => {
   return key ? String(row[key] ?? '').trim() : '';
 };
 
-/** Reads the first sheet of an .xlsx/.xls/.csv file (base64) into student rows. */
-export function parseStudentSheet(base64: string): ImportRow[] {
-  const book = XLSX.read(base64, { type: 'base64' });
+/** Reads the first sheet of an .xlsx/.xls/.csv file (base64 on phones, bytes on web) into student rows. */
+export function parseStudentSheet(data: string | ArrayBuffer): ImportRow[] {
+  const book = typeof data === 'string' ? XLSX.read(data, { type: 'base64' }) : XLSX.read(data, { type: 'array' });
   const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(book.Sheets[book.SheetNames[0]]);
   return rows
     .map((row, i) => {
@@ -30,9 +31,14 @@ export function parseStudentSheet(base64: string): ImportRow[] {
     .filter(r => r.name);
 }
 
+/** Phones: writes to cache and returns its uri for shareFile(). Web: downloads straight away and returns ''. */
 function writeWorkbook(sheet: XLSX.WorkSheet, sheetName: string, fileName: string) {
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, sheet, sheetName);
+  if (Platform.OS === 'web') {
+    XLSX.writeFile(book, fileName);
+    return '';
+  }
   const file = new File(Paths.cache, fileName);
   file.create({ overwrite: true });
   file.write(XLSX.write(book, { type: 'base64', bookType: 'xlsx' }), { encoding: 'base64' });
@@ -63,6 +69,7 @@ export function buildTemplateSheet() {
 }
 
 export async function shareFile(uri: string) {
+  if (!uri) return; // web: already downloaded by writeWorkbook
   if (!(await Sharing.isAvailableAsync())) throw new Error('Sharing is not available on this device');
   await Sharing.shareAsync(uri, {
     mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

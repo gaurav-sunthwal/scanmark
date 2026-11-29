@@ -3,7 +3,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, FlatList, Modal, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Modal, Platform, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import CameraCapture from '@/components/Camera';
 import {
@@ -33,7 +33,7 @@ export default function StudentsScreen() {
     if (pick.canceled) return;
     const file = pick.assets[0];
     if (!/\.(xlsx|xls|csv)$/i.test(file.name ?? '')) throw new Error('Choose an Excel (.xlsx, .xls) or CSV file');
-    const rows = parseStudentSheet(await new File(file.uri).base64());
+    const rows = parseStudentSheet(Platform.OS === 'web' && file.file ? await file.file.arrayBuffer() : await new File(file.uri).base64());
     if (!rows.length) throw new Error('No students found. The sheet needs a “Name” column.');
     const n = await importStudents(classId, rows);
     Alert.alert('Import done', `${n} students are in ${cls?.name}.`);
