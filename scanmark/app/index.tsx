@@ -144,7 +144,7 @@ const RegisterCard = memo(function RegisterCard({ classId }: { classId: string }
           <View style={s.sync}>
             <Ionicons name={syncError ? 'cloud-offline-outline' : 'sync-outline'} size={14} color={C.muted} />
             <Text style={T.meta}>
-              {syncError ? `${pending} marks saved on this phone, will sync when online` : `Syncing ${pending} marks`}
+              {`${syncError ? '' : 'Syncing '}${pending} mark${pending === 1 ? '' : 's'}${syncError ? ' saved on this phone, will sync when online' : ''}`}
             </Text>
           </View>
         )}
