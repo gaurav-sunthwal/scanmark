@@ -8,6 +8,11 @@ facial-recognition-api/
 attendance-app/
 
 
+# Local env points at a dev machine; builds get their URL from eas.json
+.env
+.env.*
+!.env.example
+
 # Built files
 bin/
 build/

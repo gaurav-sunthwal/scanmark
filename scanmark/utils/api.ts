@@ -4,7 +4,7 @@ import { Platform } from 'react-native';
 import { Class, Status, Student, User } from './types';
 
 // One FastAPI backend serves everything. Override per machine with EXPO_PUBLIC_API_BASE_URL in scanmark/.env.
-export const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL || 'https://scanmark-2.onrender.com/api';
+export const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL || 'https://scanmark-api.onrender.com/api';
 
 const TOKEN_KEY = 'scanmark_auth_token';
 let token: string | null = null; // in-memory copy so every request doesn't hit the keychain

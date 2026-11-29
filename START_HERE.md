@@ -25,7 +25,7 @@ pnpm install
 pnpm start
 ```
 
-Without `EXPO_PUBLIC_API_BASE_URL`, the app uses the deployed Render URL set in `utils/api.ts`.
+Without `EXPO_PUBLIC_API_BASE_URL`, the app uses the deployed Render API (`https://scanmark-api.onrender.com/api`).
 
 ## Deploy
 

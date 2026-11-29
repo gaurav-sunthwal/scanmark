@@ -1,9 +1,10 @@
 services:
   # Single backend: auth, classes, students, attendance + face recognition
   - type: web
-    name: scanmark-face-api
+    name: scanmark-api
     env: python
     plan: free
+    region: ohio
     rootDir: attendance-system/backend
     # Download the face models at build time so cold starts don't fetch them.
     buildCommand: pip install -r requirements.txt && python -c "import face_engine; face_engine.load_models()"
