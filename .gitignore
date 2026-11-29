@@ -43,3 +43,8 @@ app-example
 /android
 attendance-system/backend/.env
 scanmark/.env
+
+# python
+__pycache__/
+attendance-system/backend/face_models/
+.venv/
